@@ -50,6 +50,9 @@ namespace PySysLinkBase
         if (type == "bool")
             return f.template operator()<bool>();
 
+        if (type == "string")
+            return f.template operator()<std::string>();
+
         if (type == "matrix<int>")
             return f.template operator()<IntMatrix>();
 
