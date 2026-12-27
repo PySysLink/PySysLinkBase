@@ -584,22 +584,41 @@ namespace PySysLinkBase
         }
     }
 
-    void SimulationManager::ProcessBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>>& sampleTimes)
+    const SimulationManager::TimeHitBlocks& SimulationManager::GetBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>>& sampleTimes)
     {
-        auto isActive = [&sampleTimes](const std::shared_ptr<SampleTime>& sampleTime) {
-            return std::find(sampleTimes.begin(), sampleTimes.end(), sampleTime) != sampleTimes.end();
-        };
-        auto computeOutputs = [&](const BlockToProcess& blockToProcess) {
-            bool isProcessed = false;
-            for (const auto& sampleTime : blockToProcess.sampleTimes)
+        const auto [iterator, isNewCombination] = this->blocksForEachSampleTimeCombination.try_emplace(sampleTimes);
+        TimeHitBlocks& timeHitBlocks = iterator->second;
+        if (!isNewCombination)
+        {
+            return timeHitBlocks;
+        }
+
+        auto addBlocksWithTimeHit = [&sampleTimes](const std::vector<BlockToProcess>& allBlocks, std::vector<BlockToProcess>& blocksWithTimeHit) {
+            for (BlockToProcess blockToProcess : allBlocks)
             {
-                if (isActive(sampleTime))
+                auto& blockSampleTimes = blockToProcess.sampleTimes;
+                blockSampleTimes.erase(std::remove_if(blockSampleTimes.begin(), blockSampleTimes.end(), [&sampleTimes](const auto& sampleTime) {
+                    return std::find(sampleTimes.begin(), sampleTimes.end(), sampleTime) == sampleTimes.end();
+                }), blockSampleTimes.end());
+                if (!blockSampleTimes.empty())
                 {
-                    blockToProcess.block->ComputeOutputsOfBlock(sampleTime, this->currentTime, false);
-                    isProcessed = true;
+                    blocksWithTimeHit.push_back(blockToProcess);
                 }
             }
-            return isProcessed;
+        };
+        addBlocksWithTimeHit(this->freeSourcesToProcess, timeHitBlocks.freeSources);
+        addBlocksWithTimeHit(this->otherBlocksToProcess, timeHitBlocks.otherBlocks);
+        return timeHitBlocks;
+    }
+
+    void SimulationManager::ProcessBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>>& sampleTimes)
+    {
+        const TimeHitBlocks& timeHitBlocks = this->GetBlocksInSampleTimes(sampleTimes);
+        auto computeOutputs = [this](const BlockToProcess& blockToProcess) {
+            for (const auto& sampleTime : blockToProcess.sampleTimes)
+            {
+                blockToProcess.block->ComputeOutputsOfBlock(sampleTime, this->currentTime, false);
+            }
         };
 
         // Safety net for the blocks that declare their inputs without direct feedthrough, but still read them when
@@ -607,37 +626,28 @@ namespace PySysLinkBase
         // them are computed, so the result of those blocks does not depend on the order (although it is one sample late).
         // The blocks that follow the declaration do not need this.
         // TODO: Reevaluate if this is needed once the blocks of all the plugins (FMU, shared library...) use UpdateStates.
-        std::vector<const BlockToProcess*> processedFreeSources;
-        for (const auto& blockToProcess : this->freeSourcesToProcess)
+        for (const auto& freeSource : timeHitBlocks.freeSources)
         {
-            if (computeOutputs(blockToProcess))
-            {
-                processedFreeSources.push_back(&blockToProcess);
-            }
+            computeOutputs(freeSource);
         }
-        for (const auto* blockToProcess : processedFreeSources)
+        for (const auto& freeSource : timeHitBlocks.freeSources)
         {
-            this->simulationModel->PropagateOutputs(blockToProcess->block);
+            this->simulationModel->PropagateOutputs(freeSource.block);
         }
 
-        for (const auto& blockToProcess : this->otherBlocksToProcess)
+        for (const auto& otherBlock : timeHitBlocks.otherBlocks)
         {
-            if (computeOutputs(blockToProcess))
-            {
-                this->simulationModel->PropagateOutputs(blockToProcess.block);
-            }
+            computeOutputs(otherBlock);
+            this->simulationModel->PropagateOutputs(otherBlock.block);
         }
 
-        for (const auto* blocksToProcess : {&this->freeSourcesToProcess, &this->otherBlocksToProcess})
+        for (const auto* blocksToProcess : {&timeHitBlocks.freeSources, &timeHitBlocks.otherBlocks})
         {
             for (const auto& blockToProcess : *blocksToProcess)
             {
                 for (const auto& sampleTime : blockToProcess.sampleTimes)
                 {
-                    if (isActive(sampleTime))
-                    {
-                        blockToProcess.block->UpdateStates(sampleTime, this->currentTime);
-                    }
+                    blockToProcess.block->UpdateStates(sampleTime, this->currentTime);
                 }
             }
         }

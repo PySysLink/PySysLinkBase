@@ -8,6 +8,7 @@
 #include "SimulationOutput.h"
 #include "BlockEvents/ValueUpdateBlockEvent.h"
 
+#include <map>
 #include <tuple>
 #include <unordered_map>
 #include <functional>
@@ -41,6 +42,17 @@ namespace PySysLinkBase
         };
         std::vector<BlockToProcess> freeSourcesToProcess = {};
         std::vector<BlockToProcess> otherBlocksToProcess = {};
+
+        // The blocks with a time hit in a combination of simultaneous sample times, with only those sample times. In the
+        // same order as in the lists of all the blocks.
+        struct TimeHitBlocks
+        {
+            std::vector<BlockToProcess> freeSources;
+            std::vector<BlockToProcess> otherBlocks;
+        };
+        // Filled the first time that each combination has a time hit, to not go through all the blocks in every time hit
+        std::map<std::vector<std::shared_ptr<SampleTime>>, TimeHitBlocks> blocksForEachSampleTimeCombination = {};
+        const TimeHitBlocks& GetBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>>& sampleTimes);
 
         void ClassifyBlocks(std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>> orderedBlocks, 
                             std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>& blocksForEachDiscreteSampleTime,
