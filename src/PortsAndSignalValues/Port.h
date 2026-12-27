@@ -23,6 +23,9 @@ namespace PySysLinkBase
         void SetValue(std::shared_ptr<UnknownTypeSignalValue> value);
         std::shared_ptr<UnknownTypeSignalValue> GetValue() const;
 
+        // Without a copy, valid until the value is set again
+        const UnknownTypeSignalValue& GetValueReference() const;
+
         bool operator==(const Port& rhs) const
         {
             return this == &rhs;

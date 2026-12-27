@@ -12,9 +12,11 @@ namespace PySysLinkBase
 
     void Port::TryCopyValueToPort(Port &otherPort) const
     {
-        if (this->GetValue()->GetTypeId() == otherPort.GetValue()->GetTypeId())
+        const UnknownTypeSignalValue& newValue = this->GetValueReference();
+        const UnknownTypeSignalValue& otherValue = otherPort.GetValueReference();
+        if (typeid(newValue) == typeid(otherValue))
         {
-            otherPort.SetValue(this->GetValue()->clone());
+            otherPort.SetValue(newValue.clone());
         }
         else
         {
@@ -28,10 +30,15 @@ namespace PySysLinkBase
     }
     std::shared_ptr<UnknownTypeSignalValue> Port::GetValue() const
     {
+        return this->GetValueReference().clone();
+    }
+
+    const UnknownTypeSignalValue& Port::GetValueReference() const
+    {
         if (!this->value)
         {
             throw std::runtime_error("Value was null, should not be");
         }
-        return this->value->clone();
+        return *this->value;
     }
 } // namespace PySysLinkBase
