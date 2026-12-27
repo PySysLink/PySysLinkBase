@@ -1,6 +1,7 @@
 #include "BlockTypeSupportPluginLoader.h"
 #include <filesystem>
-#include "spdlog/spdlog.h"
+#include "Logging.h"
+#include "SpdlogManager.h"
 #include <dlfcn.h>
 
 namespace PySysLinkBase
@@ -9,45 +10,39 @@ namespace PySysLinkBase
         std::map<std::string, std::shared_ptr<IBlockFactory>> factoryRegistry;
         
         for (const auto& pluginPath : this->FindSharedLibraries(pluginDirectory)) {
-            spdlog::get("default_pysyslink")->debug("Trying to open plugin: {}", pluginPath);
+            PSL_LOG_DEBUG("engine/plugins", "Trying to open plugin: {}", pluginPath);
 
             void* handle = dlopen(pluginPath.c_str(), RTLD_GLOBAL | RTLD_NOW);
             if (!handle) {
-                spdlog::get("default_pysyslink")->error("Failed to load plugin: {}", pluginPath);
-                spdlog::get("default_pysyslink")->error(dlerror());
+                PSL_LOG_WARN("engine/plugins", "The plugin {} could not be loaded, its blocks are not available: {}", pluginPath, dlerror());
                 continue;
             }
 
-            auto registerFuncLogger = reinterpret_cast<void(*)(std::shared_ptr<spdlog::logger>)>(dlsym(handle, "RegisterSpdlogLogger"));
-
-            if (!registerFuncLogger) {
-                spdlog::get("default_pysyslink")->error("Failed to find RegisterSpdlogLogger entry point in: ", pluginPath);
-                spdlog::get("default_pysyslink")->error(dlerror());
+            // The plugins built without logging do not have it
+            if (auto registerLogger = reinterpret_cast<void(*)(const PslLogger*)>(dlsym(handle, "RegisterLogger")))
+            {
+                if (SpdlogManager::GetLogger())
+                {
+                    registerLogger(SpdlogManager::GetLogger());
+                }
+            }
+            else if (dlsym(handle, "RegisterSpdlogLogger"))
+            {
+                // It would use a logger that it does not have
+                PSL_LOG_WARN("engine/plugins", "The plugin {} was built for an older version of PySysLinkBase, its blocks are not available. Build it again with this version.", pluginPath);
                 continue;
             }
-
-            spdlog::get("default_pysyslink")->debug("registerFuncLogger opened on plugin: {}", pluginPath);
-
-            registerFuncLogger(spdlog::get("default_pysyslink"));
-            
-            spdlog::get("default_pysyslink")->debug("registerFuncLogger called on plugin: {}", pluginPath);
 
             auto registerFuncFactory = reinterpret_cast<void(*)(std::map<std::string, std::shared_ptr<IBlockFactory>>&, std::map<std::string, PySysLinkBase::ConfigurationValue>)>(dlsym(handle, "RegisterBlockFactories"));
 
             if (!registerFuncFactory) {
-                spdlog::get("default_pysyslink")->error("Failed to find RegisterBlockFactories entry point in: ", pluginPath);
-                spdlog::get("default_pysyslink")->error(dlerror());
+                PSL_LOG_WARN("engine/plugins", "The plugin {} does not have the function RegisterBlockFactories, its blocks are not available", pluginPath);
                 continue;
             }
 
-            spdlog::get("default_pysyslink")->debug("registerFuncFactory opened on plugin: {}", pluginPath);
-
             registerFuncFactory(factoryRegistry, pluginConfiguration);
 
-            spdlog::get("default_pysyslink")->debug("registerFuncFactory called on plugin: {}", pluginPath);
-
-            spdlog::get("default_pysyslink")->debug("Plugin loaded: {}", pluginPath);
-            spdlog::get("default_pysyslink")->debug("Dll closed");
+            PSL_LOG_DEBUG("engine/plugins", "Plugin loaded: {}", pluginPath);
         }
         return factoryRegistry;
     }
@@ -67,7 +62,7 @@ namespace PySysLinkBase
                 }
             }
         } catch (const std::filesystem::filesystem_error& e) {
-            spdlog::get("default_pysyslink")->error("Error accessing directory: ", e.what());
+            PSL_LOG_WARN("engine/plugins", "Error accessing directory: {}", e.what());
         }
 
         return sharedLibraries;

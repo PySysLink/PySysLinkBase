@@ -5,7 +5,7 @@
 #include <functional>
 #include <queue>
 #include <sstream>
-#include "spdlog/spdlog.h"
+#include "Logging.h"
 
 namespace PySysLinkBase
 {  
@@ -104,7 +104,7 @@ namespace PySysLinkBase
                 }
                 if (linksOfBlock[i] == 0)
                 {
-                    spdlog::get("default_pysyslink")->warn("Block {} ({}) has nothing connected to the input port {}.", block->GetName(), block->GetId(), i);
+                    PSL_LOG_WARN("engine/parsing", "Block {} ({}) has nothing connected to the input port {}.", block->GetName(), block->GetId(), i);
                 }
             }
         }
@@ -285,7 +285,7 @@ namespace PySysLinkBase
             }
             else
             {
-                spdlog::get("default_pysyslink")->debug("Multirate sample time found, output index: {}", sampleTime->GetOutputMultirateSampleTimeIndex());
+                PSL_LOG_DEBUG("engine/sample-times", "Multirate sample time found, output index: {}", sampleTime->GetOutputMultirateSampleTimeIndex());
                 if (sampleTime->HasMultirateInheritedSampleTime())
                 {
                     if (sampleTime->GetOutputMultirateSampleTimeIndex() == -1)
@@ -406,7 +406,7 @@ namespace PySysLinkBase
         while (performForwardPropagation) {
             performForwardPropagation = false;
             bool sampleTimeProgressMade = false;
-            spdlog::get("default_pysyslink")->debug("Forward sample time propagation start");
+            PSL_LOG_DEBUG("engine/sample-times", "Forward sample time propagation start");
             // Forward propagation
             bool progressMade = true;
             while (progressMade) {
@@ -416,7 +416,7 @@ namespace PySysLinkBase
                     bool allInputsResolved = true;
                     std::vector<std::shared_ptr<SampleTime>> inputSampleTimes;
 
-                    spdlog::get("default_pysyslink")->debug("Start working with block: {}", block->GetId());
+                    PSL_LOG_DEBUG("engine/sample-times", "Start working with block: {}", block->GetId());
 
                     for (int i = 0; i < block->GetInputPorts().size(); i++) 
                     {
@@ -427,7 +427,7 @@ namespace PySysLinkBase
                             break;
                         }
 
-                        spdlog::get("default_pysyslink")->debug("Checking block: {}", originBlock->GetId());
+                        PSL_LOG_DEBUG("engine/sample-times", "Checking block: {}", originBlock->GetId());
 
                         if (!hasKnownOutputSampleTime(originBlock->GetSampleTime())) 
                         {
@@ -443,19 +443,19 @@ namespace PySysLinkBase
                     }
 
                     if (allInputsResolved and (inputSampleTimes.size() != 0)) {
-                        spdlog::get("default_pysyslink")->debug("All inputs resolved for block: {}", block->GetId());
+                        PSL_LOG_DEBUG("engine/sample-times", "All inputs resolved for block: {}", block->GetId());
                         const std::shared_ptr<SampleTime> blockSampleTime = block->GetSampleTime();
 
                         const int inputIndex = blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate ? blockSampleTime->GetInputMultirateSampleTimeIndex() : -1;
                         const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(inputSampleTimes, getSampleTimeInIndex(blockSampleTime, inputIndex));
 
                         if (blockSampleTime->GetSampleTimeType() == SampleTimeType::inherited) {
-                            spdlog::get("default_pysyslink")->debug("Inherited sample time");
+                            PSL_LOG_DEBUG("engine/sample-times", "Inherited sample time");
 
                             std::vector<SampleTimeType> supportedSampleTimeTypesForInheritance = block->GetSampleTime()->GetSupportedSampleTimeTypesForInheritance();
                             if (std::find(supportedSampleTimeTypesForInheritance.begin(), supportedSampleTimeTypesForInheritance.end(), resolvedSampleTime->GetSampleTimeType()) != supportedSampleTimeTypesForInheritance.end())
                             {
-                                spdlog::get("default_pysyslink")->debug("Block {} gets sample time {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
+                                PSL_LOG_DEBUG("engine/sample-times", "Block {} gets sample time {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
                                 block->SetSampleTime(resolvedSampleTime);
                                 progressMade = true;
                                 sampleTimeProgressMade = true;
@@ -467,16 +467,16 @@ namespace PySysLinkBase
                         }
                         else if (blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate)
                         {
-                            spdlog::get("default_pysyslink")->debug("Multirate sample time");
+                            PSL_LOG_DEBUG("engine/sample-times", "Multirate sample time");
                             if (blockSampleTime->GetInputMultirateSampleTimeIndex() != -1)
                             {
                                 if (blockSampleTime->IsInputMultirateInherited())
                                 {
-                                    spdlog::get("default_pysyslink")->debug("Input sample time not resolved for multirate block: {}", block->GetId());
+                                    PSL_LOG_DEBUG("engine/sample-times", "Input sample time not resolved for multirate block: {}", block->GetId());
                                     std::vector<SampleTimeType> supportedSampleTimeTypesForInheritance = block->GetSampleTime()->GetMultirateSampleTimes()[block->GetSampleTime()->GetInputMultirateSampleTimeIndex()]->GetSupportedSampleTimeTypesForInheritance();
                                     if (std::find(supportedSampleTimeTypesForInheritance.begin(), supportedSampleTimeTypesForInheritance.end(), resolvedSampleTime->GetSampleTimeType()) != supportedSampleTimeTypesForInheritance.end())
                                     {
-                                        spdlog::get("default_pysyslink")->debug("Block {} gets sample time at input {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
+                                        PSL_LOG_DEBUG("engine/sample-times", "Block {} gets sample time at input {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
                                         block->GetSampleTime()->SetMultirateSampleTimeInIndex(resolvedSampleTime, blockSampleTime->GetInputMultirateSampleTimeIndex());
                                         progressMade = true;
                                         sampleTimeProgressMade = true;
@@ -491,7 +491,7 @@ namespace PySysLinkBase
                     }
                 }
             }
-            spdlog::get("default_pysyslink")->debug("Start backward propagation of sample time");
+            PSL_LOG_DEBUG("engine/sample-times", "Start backward propagation of sample time");
 
             // Backward propagation
             progressMade = true;
@@ -502,7 +502,7 @@ namespace PySysLinkBase
                     bool allOutputsResolved = true;
                     std::vector<std::shared_ptr<SampleTime>> outputSampleTimes;
 
-                    spdlog::get("default_pysyslink")->debug("Start working with block: {}", block->GetId());
+                    PSL_LOG_DEBUG("engine/sample-times", "Start working with block: {}", block->GetId());
                     for (int i = 0; i < block->GetOutputPorts().size(); i++) {
                         const std::pair<std::vector<std::shared_ptr<ISimulationBlock>>, std::vector<int>> connectedBlocksInfoPair = this->GetConnectedBlocks(block, i);
                         const std::vector<std::shared_ptr<ISimulationBlock>> connectedBlocks = connectedBlocksInfoPair.first;
@@ -510,7 +510,7 @@ namespace PySysLinkBase
                         for (int j = 0; j < connectedBlocks.size(); j++) {
                             if (!connectedBlocks[j] || !hasKnownInputSampleTime(connectedBlocks[j]->GetSampleTime())) {
                                 allOutputsResolved = false;
-                                spdlog::get("default_pysyslink")->debug("Output not resolved for block: {}, connected block {} has unknown sample time", block->GetId(), connectedBlocks[j] ? connectedBlocks[j]->GetId() : "nullptr");
+                                PSL_LOG_DEBUG("engine/sample-times", "Output not resolved for block: {}, connected block {} has unknown sample time", block->GetId(), connectedBlocks[j] ? connectedBlocks[j]->GetId() : "nullptr");
                                 continue;
                             }
                             if (connectedBlocks[j]->GetSampleTime()->GetSampleTimeType() == SampleTimeType::multirate) {
@@ -524,15 +524,15 @@ namespace PySysLinkBase
                     }
 
                     if (!allOutputsResolved) {
-                        spdlog::get("default_pysyslink")->debug("Not all outputs resolved for block: {}, new forward propagation scheduled", block->GetId());
+                        PSL_LOG_DEBUG("engine/sample-times", "Not all outputs resolved for block: {}, new forward propagation scheduled", block->GetId());
                         performForwardPropagation = true; // Schedule another forward propagation after this backward pass
                     }
 
                     if (outputSampleTimes.size() != 0) {
-                        spdlog::get("default_pysyslink")->debug("Start propagating with block: {}", block->GetId());
+                        PSL_LOG_DEBUG("engine/sample-times", "Start propagating with block: {}", block->GetId());
 
                         const std::shared_ptr<SampleTime> blockSampleTime = block->GetSampleTime();
-                        spdlog::get("default_pysyslink")->debug("Sample time type: {}", SampleTime::SampleTimeTypeString(blockSampleTime->GetSampleTimeType()));
+                        PSL_LOG_DEBUG("engine/sample-times", "Sample time type: {}", SampleTime::SampleTimeTypeString(blockSampleTime->GetSampleTimeType()));
 
                         const int outputIndex = blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate ? blockSampleTime->GetOutputMultirateSampleTimeIndex() : -1;
                         const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(outputSampleTimes, getSampleTimeInIndex(blockSampleTime, outputIndex));
@@ -541,7 +541,7 @@ namespace PySysLinkBase
                             std::vector<SampleTimeType> supportedSampleTimeTypesForInheritance = block->GetSampleTime()->GetSupportedSampleTimeTypesForInheritance();
                             if (std::find(supportedSampleTimeTypesForInheritance.begin(), supportedSampleTimeTypesForInheritance.end(), resolvedSampleTime->GetSampleTimeType()) != supportedSampleTimeTypesForInheritance.end())
                             {
-                                spdlog::get("default_pysyslink")->debug("Block {} gets sample time {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
+                                PSL_LOG_DEBUG("engine/sample-times", "Block {} gets sample time {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
                                 block->SetSampleTime(resolvedSampleTime);
                                 progressMade = true;
                                 sampleTimeProgressMade = true;
@@ -553,16 +553,16 @@ namespace PySysLinkBase
                         }
                         else if (blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate)
                         {
-                            spdlog::get("default_pysyslink")->debug("Multirate sample time");
+                            PSL_LOG_DEBUG("engine/sample-times", "Multirate sample time");
                             if (blockSampleTime->GetOutputMultirateSampleTimeIndex() != -1)
                             {
                                 if (blockSampleTime->IsOutputMultirateInherited())
                                 {
-                                    spdlog::get("default_pysyslink")->debug("Output sample time not resolved for multirate block: {}", block->GetId());
+                                    PSL_LOG_DEBUG("engine/sample-times", "Output sample time not resolved for multirate block: {}", block->GetId());
                                     std::vector<SampleTimeType> supportedSampleTimeTypesForInheritance = block->GetSampleTime()->GetMultirateSampleTimes()[block->GetSampleTime()->GetOutputMultirateSampleTimeIndex()]->GetSupportedSampleTimeTypesForInheritance();
                                     if (std::find(supportedSampleTimeTypesForInheritance.begin(), supportedSampleTimeTypesForInheritance.end(), resolvedSampleTime->GetSampleTimeType()) != supportedSampleTimeTypesForInheritance.end())
                                     {
-                                        spdlog::get("default_pysyslink")->debug("Block {} gets sample time at output {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
+                                        PSL_LOG_DEBUG("engine/sample-times", "Block {} gets sample time at output {}", block->GetId(), SampleTime::SampleTimeTypeString(resolvedSampleTime->GetSampleTimeType()));
                                         block->GetSampleTime()->SetMultirateSampleTimeInIndex(resolvedSampleTime, blockSampleTime->GetOutputMultirateSampleTimeIndex());
                                         progressMade = true;
                                         sampleTimeProgressMade = true;
@@ -582,7 +582,7 @@ namespace PySysLinkBase
                 throw std::runtime_error("Sample time propagation failed: unresolved sample times remain and no progress can be made.");
             }
         }
-        spdlog::get("default_pysyslink")->debug("Validation start");
+        PSL_LOG_DEBUG("engine/sample-times", "Validation start");
 
         // Final validation (improved diagnostics)
         auto sampleTimeDetails = [&](const std::shared_ptr<SampleTime>& st) -> std::string {
@@ -605,12 +605,12 @@ namespace PySysLinkBase
         for (const auto& block : simulationBlocks) {
             if (!hasKnownSampleTime(block->GetSampleTime())) {
                 // Log detailed info before throwing
-                spdlog::get("default_pysyslink")->error("Sample time unresolved for block '{}' (id). Details: {}", block->GetId(), sampleTimeDetails(block->GetSampleTime()));
+                PSL_LOG_ERROR("engine/sample-times", "Sample time unresolved for block '{}' (id). Details: {}", block->GetId(), sampleTimeDetails(block->GetSampleTime()));
                 throw std::runtime_error("Sample time propagation failed: The sample time of the block " + block->GetName() + " (" + block->GetId() + ") cannot be inherited. Set it, or connect the block to others with a sample time.");
             }
         }
 
-        spdlog::get("default_pysyslink")->debug("Validation complete");
+        PSL_LOG_DEBUG("engine/sample-times", "Validation complete");
     }
 
 

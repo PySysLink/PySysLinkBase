@@ -4,6 +4,7 @@
 #include "IOdeStepSolver.h"
 #include "ISimulationBlockWithContinuousStates.h"
 #include "../SimulationModel.h"
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -27,6 +28,22 @@ namespace PySysLinkBase
             std::size_t currentKnownTimeHit = 0;
             double startTime;
             void SortKnownTimeHits();
+
+            // The next time hit of a periodic event, computed from the number of the event to not accumulate the rounding
+            struct PeriodicTimeHit
+            {
+                PeriodicEvent event;
+                std::int64_t number;
+                double time;
+            };
+            std::vector<PeriodicTimeHit> periodicTimeHits = {}; // Heap with the earliest one at the front
+            static bool IsLater(const PeriodicTimeHit& timeHit1, const PeriodicTimeHit& timeHit2) { return timeHit1.time > timeHit2.time; }
+            void AddPeriodicEvent(const PeriodicEvent& event, const ISimulationBlock& block);
+            std::function<double(double)> alignTime = [](double time) { return time; };
+
+            // Leaves the known time hits after currentTime as the next ones
+            void PassKnownTimeHits(double currentTime);
+            double GetNextKnownTimeHit() const; // Infinity when there are no more
             double nextUnknownTimeHit;
             double nextSuggestedTimeStep;
             std::vector<double> nextTimeHitStates;
@@ -64,7 +81,8 @@ namespace PySysLinkBase
                             double firstTimeStep = 1e-6, bool activateEvents=true, double eventTolerance=1e-6,
                             double maximumTimeStep = std::numeric_limits<double>::infinity());
 
-            // The same time computed in two ways can have different rounding. Replaces each known time hit by its aligned value.
+            // The same time computed in two ways can have different rounding. The known time hits are replaced by their aligned
+            // values.
             void AlignKnownTimeHits(const std::function<double(double)>& alignTime);
             
             void UpdateStatesToNextTimeHits();

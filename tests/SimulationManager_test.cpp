@@ -177,6 +177,112 @@ TEST(DiscreteSimulation, KnownEventsAtTheSamplesAreTheSameTimeHit)
     }
 }
 
+// A block with periodic events. The output is the time.
+class PeriodicEvents : public ::testing::Test
+{
+    protected:
+        class Block : public Function
+        {
+            public:
+                std::vector<PeriodicEvent> events;
+                using Function::Function;
+                const std::vector<PeriodicEvent> GetPeriodicKnownEvents(const std::shared_ptr<SampleTime>, double) const override { return this->events; }
+        };
+
+        static std::shared_ptr<Block> AddBlock(System& system, const std::string& id, const std::vector<PeriodicEvent>& events, int group = 0)
+        {
+            auto block = system.Add(std::make_shared<Block>(id, Continuous(group), 0, 1, Time, system.handler));
+            block->events = events;
+            return block;
+        }
+
+        // The number of the time hits that are the given time, and that they are not repeated
+        static void ExpectTimeHits(const TimedValues& signal, const Values& times)
+        {
+            for (std::size_t i = 1; i < signal.size(); i++)
+            {
+                EXPECT_GT(signal[i].first - signal[i - 1].first, 1e-9);
+            }
+            for (const double time : times)
+            {
+                EXPECT_EQ(std::count_if(signal.begin(), signal.end(), [time](const auto& hit) { return std::abs(hit.first - time) < 1e-12; }), 1) << time;
+            }
+        }
+};
+
+TEST_F(PeriodicEvents, PulseTrain)
+{
+    System system(3.0);
+    auto source = AddBlock(system, "source", {{0.3, 0.05}, {0.3, 0.15}});
+    system.Run();
+    Values edges;
+    for (int i = 0; i < 10; i++)
+    {
+        edges.push_back(0.05 + 0.3 * i);
+        edges.push_back(0.15 + 0.3 * i);
+    }
+    ExpectTimeHits(source->computed, edges);
+}
+
+TEST_F(PeriodicEvents, DifferentPeriodsAndSamplesAtTheSameTime)
+{
+    // With the start time, and connected or not to the discrete block
+    for (const double startTime : {0.0, 0.1, 2.0})
+    {
+        for (const bool isConnected : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << "start " << startTime << " connected " << isConnected);
+            System system(startTime + 3.0);
+            system.options->startTime = startTime;
+            auto source = AddBlock(system, "source", {{0.1, startTime}, {0.3, startTime}, {0.7, startTime + 0.7}, {0.1, startTime + 0.1}});
+            auto sampled = system.AddDelay("sampled", 0.0, Discrete(0.2));
+            system.Link(isConnected ? std::shared_ptr<ISimulationBlock>(source) : system.AddFunction("discrete", Discrete(0.2), 0, Time), sampled);
+            system.Run();
+            Values times;
+            for (int i = 0; i <= 30; i++)
+            {
+                times.push_back(startTime + 0.1 * i);
+            }
+            ExpectTimeHits(source->computed, times);
+            for (const auto& sample : sampled->computed)
+            {
+                EXPECT_TRUE(std::any_of(source->computed.begin(), source->computed.end(), [&sample](const auto& hit) { return hit.first == sample.first; }));
+            }
+        }
+    }
+}
+
+TEST_F(PeriodicEvents, OffsetBeforeAndAfterTheStart)
+{
+    System system(4.0);
+    system.options->startTime = 2.0;
+    system.options->solversConfiguration["default"]["FirstTimeStep"] = 10.0;
+    auto source = AddBlock(system, "source", {{0.75, 0.0}, {10.0, 3.5}, {1.0, 100.0}});
+    system.Run();
+    ASSERT_EQ(source->computed.size(), 6);
+    const Values expected = {2.0, 2.25, 3.0, 3.5, 3.75, 4.0};
+    EXPECT_EQ(Payloads(source->computed), expected);
+}
+
+TEST_F(PeriodicEvents, AreNotStored)
+{
+    System system(1e6);
+    auto source = AddBlock(system, "source", {{1e-6, 0.0}, {1e-6, 3e-7}});
+    auto manager = system.CreateManager();
+    while (manager->RunSimulationStep() < 99.5e-6) {}
+    ExpectTimeHits(source->computed, {0.0, 3e-7, 1e-6, 50e-6, 50.3e-6, 99e-6});
+}
+
+TEST_F(PeriodicEvents, WrongPeriodsAreReported)
+{
+    for (const PeriodicEvent event : {PeriodicEvent{0.0, 0.0}, PeriodicEvent{-1.0, 0.0}, PeriodicEvent{INFINITY, 0.0}, PeriodicEvent{NAN, 0.0}, PeriodicEvent{1.0, NAN}})
+    {
+        System system(1.0);
+        AddBlock(system, "source", {event});
+        EXPECT_THROW(system.CreateManager(), std::invalid_argument);
+    }
+}
+
 TEST(DiscreteSimulation, DelaysReadTheirInputsAfterAllTheOutputs)
 {
     // The same chain of delays with the blocks in every order

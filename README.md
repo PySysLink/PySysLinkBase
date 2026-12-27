@@ -53,6 +53,38 @@ ctest --test-dir build --output-on-failure
 
 `-DBUILD_EXAMPLES=ON` also builds the programs in `Examples`.
 
+## Log messages
+
+The messages are written to the standard error, so they can be redirected with `2> log.txt`:
+
+```
+19:45:07.792 WARN  [engine/parsing] Block position (position) has nothing connected to the input port 0.
+```
+
+| Option | Messages |
+|---|---|
+| `--log-level silent` | None. The exit code tells if there was an error |
+| `--log-level error` | The errors that stop the simulation |
+| `--log-level warning` | Also the warnings. This is the default |
+| `--verbose solver,plugin/fmu` | Also the debug messages of these topics |
+| `--extra-verbose` | All |
+
+`--list-log-topics` shows the topics. They can be given complete (`engine/solver`), only by their name (`solver`), or by
+component (`engine`, `plugin`).
+
+To write messages, in the engine or in a plug‑in:
+
+```cpp
+#include <PySysLinkBase/Logging.h>
+
+PSL_LOG_DEBUG("plugin/my_plugin", "Step with size {} rejected", step); // Also PSL_LOG_WARN and PSL_LOG_ERROR
+```
+
+The arguments are only evaluated if the message is shown.
+
+With the CMake option `-DPYSYSLINK_LOGGING=OFF` the messages are not compiled, not even the warnings, and spdlog and fmt are not
+needed. The plug‑ins built with that package follow the option. The errors that stop the simulation are still shown.
+
 ## Key Interfaces and Classes
 
 To help you understand how PySysLinkBase works, here are some of the main interfaces and classes:
@@ -87,7 +119,7 @@ To help you understand how PySysLinkBase works, here are some of the main interf
   Manages sample time information (discrete, continuous, inherited, multirate, etc.) for simulation blocks. This is critical for synchronizing block execution during simulation.
 
 - **SpdlogManager**  
-  A helper class that configures and manages logging (using spdlog) for the simulation, helping trace and debug simulation execution.
+  Configures the level and the topics of the log messages. It is the only part of the engine that uses spdlog.
 
 - **ContinuousAndOde**  
   Contains classes for handling continuous state simulation and ODE integration, including:
@@ -144,12 +176,12 @@ graph TD
   For each matching shared library, the loader uses `dlopen` (or the Windows equivalent) to load the library into memory.
 
 - **Retrieving Exported Functions:**  
-  The plug‑in must export two functions using an extern "C" interface:
-  1. **RegisterSpdlogLogger:**  
-     - **Purpose:** To set up logging inside the plug‑in using the core’s logger instance.  
+  The plug‑in exports two functions using an extern "C" interface:
+  1. **RegisterLogger** (optional):  
+     - **Purpose:** To show the messages of the plug‑in in the log of the engine. `PSL_DEFINE_PLUGIN_LOGGER` defines it.  
      - **Signature:**  
        ```cpp
-       extern "C" void RegisterSpdlogLogger(std::shared_ptr<spdlog::logger> logger);
+       extern "C" void RegisterLogger(const PslLogger* logger);
        ```
   2. **RegisterBlockFactories:**  
      - **Purpose:** To register one or more block factories provided by the plug‑in into a registry (a `std::map<std::string, std::shared_ptr<IBlockFactory>>`).  
@@ -160,7 +192,7 @@ graph TD
   
 - **Integrating the Plug‑in:**  
   After successfully loading a shared library, the loader calls:
-  - `RegisterSpdlogLogger` to pass the default logger (so that the plug‑in can use the same logging configuration as the core).
+  - `RegisterLogger`, if the plug‑in has it, to pass the logger of the engine.
   - `RegisterBlockFactories` to add the plug‑in’s block factories to the central registry.
   
 - **Cleanup:**  
@@ -176,8 +208,8 @@ If you want to create a new plug‑in for BlockTypeSupport (or a block library t
 2. **Export the Required Functions:**  
    - **Extern "C":**  
      Use the `extern "C"` linkage specifier to prevent C++ name mangling.  
-   - **Implement `RegisterSpdlogLogger`:**  
-     This function should accept a `std::shared_ptr<spdlog::logger>` and store or use it as needed for logging within your plug‑in.  
+   - **Define the logger:**  
+     Write `PSL_DEFINE_PLUGIN_LOGGER("plugin/my_plugin");` once, out of any namespace, and call `pysyslink_link_logging(<target>)` in the `CMakeLists.txt`. See [Log messages](#log-messages).  
    - **Implement `RegisterBlockFactories`:**  
      This function should receive a reference to a registry map. You must create one or more instances of your custom block factory (which implements `IBlockFactory`) and insert them into the map using a unique key (for example, the name of your block type).
 
@@ -187,4 +219,4 @@ If you want to create a new plug‑in for BlockTypeSupport (or a block library t
 
 4. **Test Your Plug‑in:**  
    - Place your shared library in the designated plug‑in directory.
-   - Run PySysLinkBase; the plug‑in loader will scan the directory, load your plug‑in, and register your block factories. Use logging (via spdlog) to verify that your functions are called correctly.
+   - Run PySysLinkBase; the plug‑in loader will scan the directory, load your plug‑in, and register your block factories. Use `--verbose plugins,my_plugin` to verify that your functions are called correctly.

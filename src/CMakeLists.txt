@@ -56,14 +56,18 @@ target_link_libraries(PySysLinkBase_exe PRIVATE dl)
 # -------------------------------------------------------------------
 
 
-find_package(fmt REQUIRED)
-find_package(spdlog REQUIRED)
+if(PYSYSLINK_LOGGING)
+    find_package(fmt REQUIRED)
+    find_package(spdlog REQUIRED)
 
-target_link_libraries(PySysLinkBaseCore
-    PRIVATE
-        spdlog::spdlog_header_only
-        fmt::fmt
-)
+    target_link_libraries(PySysLinkBaseCore
+        PRIVATE
+            spdlog::spdlog_header_only
+            fmt::fmt
+    )
+    target_link_libraries(PySysLinkBase_exe PRIVATE fmt::fmt)
+endif()
+
 # -------------------------------------------------------------------
 # Eigen3 (system)
 # -------------------------------------------------------------------
@@ -177,6 +181,10 @@ target_link_libraries(PySysLinkBase
 )
 
 target_link_libraries(PySysLinkBase PRIVATE dl)
+
+if(NOT PYSYSLINK_LOGGING)
+    target_compile_definitions(PySysLinkBase INTERFACE PYSYSLINK_LOGGING_DISABLED)
+endif()
 
 set_target_properties(PySysLinkBase PROPERTIES 
     POSITION_INDEPENDENT_CODE ON

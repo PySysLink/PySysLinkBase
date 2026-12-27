@@ -1,6 +1,6 @@
 #include "BlockEventsHandler.h"
 #include "BlockEvents/ValueUpdateBlockEvent.h"
-#include "spdlog/spdlog.h"
+#include "Logging.h"
 #include <sstream>
 #include "FullySupportedSignalValue.h"
 
@@ -19,7 +19,7 @@ namespace PySysLinkBase
                 
             if (!displayUpdateBlockEvent) throw std::bad_cast();
 
-            spdlog::get("default_pysyslink")->info("Value {}, {:03.2f} s : {}", displayUpdateBlockEvent->valueId, displayUpdateBlockEvent->simulationTime, 
+            PSL_LOG_DEBUG("engine/signals", "Value {}, {:03.2f} s : {}", displayUpdateBlockEvent->valueId, displayUpdateBlockEvent->simulationTime, 
                                                                                 FullySupportedSignalValueToString(displayUpdateBlockEvent->value));
 
             for (const auto& callback : this->valueUpdateBlockEventCallbacks)

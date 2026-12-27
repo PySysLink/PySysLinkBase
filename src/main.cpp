@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <memory>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include "BlockTypeSupportPluginLoader.h"
 #include "SimulationManager.h"
 #include "SpdlogManager.h"
+#include "Logging.h"
 #include "BlockEventsHandler.h"
 #include "SimulationOptions.h"
 #include "SimulationOutput.h"
@@ -223,7 +225,38 @@ struct convert<SimulationOptionsYaml> {
 
 }
 
-int runMain(int argc, char* argv[]) {
+// The errors that end the program. They are shown also if the program is built without logging.
+void reportError([[maybe_unused]] const std::string& message, [[maybe_unused]] bool isSilent) {
+#ifdef PYSYSLINK_LOGGING_DISABLED
+    if (!isSilent) {
+        std::cerr << message << std::endl;
+    }
+#else
+    PSL_LOG_ERROR("engine", "{}", message);
+#endif
+}
+
+std::vector<std::string> splitTopics(const std::string& text) {
+    std::vector<std::string> topics;
+    std::istringstream stream(text);
+    for (std::string topic; std::getline(stream, topic, ',');) {
+        if (!topic.empty()) {
+            topics.push_back(topic);
+        }
+    }
+    return topics;
+}
+
+void listTopics() {
+    std::cout << "Topics of the engine:\n";
+    for (const auto& topic : PySysLinkBase::SpdlogManager::GetEngineTopics()) {
+        std::cout << "  " << topic << "\n";
+    }
+    std::cout << "Each plugin has its own topic, like plugin/cpp or plugin/fmu.\n"
+              << "A topic can also be given only by its name (solver), and a component selects all its topics (engine).\n";
+}
+
+int runMain(int argc, char* argv[], bool& isSilent) {
     argparse::ArgumentParser program("PySysLinkBase");
 
     program.add_argument("model_yaml")
@@ -231,14 +264,37 @@ int runMain(int argc, char* argv[]) {
 
     program.add_argument("options_yaml")
         .help("Path to the options file (YAML), containing the plugin paths, simulation options and output options");
-    
+
+    program.add_argument("--log-level")
+        .help("messages to show in the standard error: silent, error or warning")
+        .default_value(std::string("warning"))
+        .choices("silent", "error", "warning");
+
     program.add_argument("--verbose")
-        .help("increase output verbosity")
+        .help("show also the debug messages of these topics, separated by commas")
+        .metavar("TOPICS");
+
+    program.add_argument("--extra-verbose")
+        .help("show all the messages")
         .default_value(false)
         .implicit_value(true);
 
+    program.add_argument("--list-log-topics")
+        .help("show the topics for --verbose, and exit")
+        .action([](const std::string&) { listTopics(); std::exit(0); })
+        .default_value(false)
+        .implicit_value(true)
+        .nargs(0);
+
+    std::vector<std::string> topics;
     try {
         program.parse_args(argc, argv);
+        if (program.is_used("--verbose")) {
+            topics = splitTopics(program.get<std::string>("--verbose"));
+        }
+        if (program.is_used("--log-level") + program.is_used("--verbose") + program.is_used("--extra-verbose") > 1) {
+            throw std::runtime_error("Only one of --log-level, --verbose and --extra-verbose can be used");
+        }
     }
     catch (const std::exception &e) {
         std::cerr << e.what() << std::endl;
@@ -246,15 +302,20 @@ int runMain(int argc, char* argv[]) {
         return 1;
     }
 
+    const std::string logLevel = program.get<std::string>("--log-level");
+    isSilent = logLevel == "silent";
     PySysLinkBase::SpdlogManager::ConfigureDefaultLogger();
-    if (program["--verbose"] == true) 
-    {
-        PySysLinkBase::SpdlogManager::SetLogLevel(PySysLinkBase::LogLevel::debug);
+    PySysLinkBase::SpdlogManager::SetTopics(topics);
+    PySysLinkBase::SpdlogManager::SetLogLevel(
+        program["--extra-verbose"] == true ? PySysLinkBase::LogLevel::extraVerbose :
+        program.is_used("--verbose") ? PySysLinkBase::LogLevel::verbose :
+        logLevel == "silent" ? PySysLinkBase::LogLevel::off :
+        logLevel == "error" ? PySysLinkBase::LogLevel::error : PySysLinkBase::LogLevel::warning);
+#ifdef PYSYSLINK_LOGGING_DISABLED
+    if (program.is_used("--verbose") || program["--extra-verbose"] == true) {
+        std::cerr << "This simulator was built without logging, there are no messages to show" << std::endl;
     }
-    else 
-    {
-        PySysLinkBase::SpdlogManager::SetLogLevel(PySysLinkBase::LogLevel::warning);
-    }
+#endif
 
     YAML::Node opts;
 
@@ -264,7 +325,7 @@ int runMain(int argc, char* argv[]) {
     }
     catch (const YAML::BadFile &e)
     {
-        std::cerr << "Could not read file: " << program.get<std::string>("options_yaml") << "\n";
+        reportError("Could not read file: " + program.get<std::string>("options_yaml"), isSilent);
         return 1;
     }
 
@@ -273,11 +334,11 @@ int runMain(int argc, char* argv[]) {
         cfg = opts.as<SimulationOptionsYaml>();
     }
     catch (const YamlError& e) {
-        std::cerr << "Options YAML error:\n" << e.what() << std::endl;
+        reportError(std::string("Options YAML error:\n") + e.what(), isSilent);
         return 1;
     }
     catch (const YAML::Exception& e) {
-        std::cerr << "YAML parsing error:\n" << e.what() << std::endl;
+        reportError(std::string("YAML parsing error:\n") + e.what(), isSilent);
         return 1;
     }
 
@@ -293,6 +354,10 @@ int runMain(int argc, char* argv[]) {
         PySysLinkBase::BlockTypeSupportPluginLoader loader;
         auto factories = loader.LoadPlugins(dir, pluginConfiguration);
         blockFactories.insert(factories.begin(), factories.end());
+    }
+
+    for (const auto& topic : PySysLinkBase::SpdlogManager::GetUnknownTopics()) {
+        PSL_LOG_WARN("engine", "There is no log topic \"{}\" in the engine, nor in the loaded plugins. Use --list-log-topics to see them.", topic);
     }
 
     // 4) Parse the simulation model
@@ -330,19 +395,23 @@ int runMain(int argc, char* argv[]) {
 
     if (cfg.saveToJson) {
         output->WriteJson(cfg.outputJsonFile);
-        std::cout << "Simulation complete, output written to "
-                << cfg.outputJsonFile << "\n";
+        if (!isSilent) {
+            std::cout << "Simulation complete, output written to "
+                    << cfg.outputJsonFile << std::endl;
+        }
     }
+    output->FinishSaving();
 
     return 0;
 }
 
 int main(int argc, char* argv[]) {
+    bool isSilent = false;
     try {
-        return runMain(argc, argv);
+        return runMain(argc, argv, isSilent);
     }
     catch (const std::exception &e) {
-        std::cerr << "Error: " << e.what() << std::endl;
+        reportError(e.what(), isSilent);
         return 1;
     }
 }

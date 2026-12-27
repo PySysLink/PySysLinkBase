@@ -14,6 +14,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 
 option(BUILD_EXAMPLES "Build the examples" OFF)
+
+# Without logging, neither spdlog nor fmt are needed. The plugins built with this package follow this option, and they can be
+# mixed with others that do not.
+option(PYSYSLINK_LOGGING "Include the log messages" ON)
+if(NOT PYSYSLINK_LOGGING)
+    add_compile_definitions(PYSYSLINK_LOGGING_DISABLED)
+endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Check if the user has already set CMAKE_INSTALL_PREFIX

@@ -1,3 +1,9 @@
+# The headers of this source tree with the path that they have when installed, instead of the ones that may be installed
+set(EXAMPLES_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/include)
+file(MAKE_DIRECTORY ${EXAMPLES_INCLUDE_DIR})
+file(CREATE_LINK ${PROJECT_SOURCE_DIR}/src ${EXAMPLES_INCLUDE_DIR}/PySysLinkBase SYMBOLIC)
+include_directories(BEFORE ${EXAMPLES_INCLUDE_DIR})
+
 # Add test executable
 add_executable(PySysLinkExamples test_main.cpp)
 add_executable(ExampleContinuous test_continuous.cpp)
@@ -15,16 +21,15 @@ find_package(HDF5 REQUIRED)
 include_directories(${HDF5_INCLUDE_DIRS})
 
 find_package(Eigen3 REQUIRED NO_MODULE)
-find_package(fmt REQUIRED)
 find_package(HighFive REQUIRED)
 
 
 # Link the main project (if necessary)
-target_link_libraries(PySysLinkExamples PRIVATE PySysLinkBase spdlog Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES} fmt::fmt)
-target_link_libraries(ExampleContinuous PRIVATE PySysLinkBase spdlog Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES} fmt::fmt)
-target_link_libraries(ExampleContinuousImplicit PRIVATE PySysLinkBase spdlog Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES} fmt::fmt)
-target_link_libraries(ExampleMultirate PRIVATE PySysLinkBase spdlog Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES} fmt::fmt)
-target_link_libraries(ExampleStep PRIVATE PySysLinkBase spdlog Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES} fmt::fmt)
+target_link_libraries(PySysLinkExamples PRIVATE PySysLinkBase Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES})
+target_link_libraries(ExampleContinuous PRIVATE PySysLinkBase Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES})
+target_link_libraries(ExampleContinuousImplicit PRIVATE PySysLinkBase Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES})
+target_link_libraries(ExampleMultirate PRIVATE PySysLinkBase Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES})
+target_link_libraries(ExampleStep PRIVATE PySysLinkBase Eigen3::Eigen yaml-cpp HighFive HDF5::HDF5 ${HDF5_LIBRARIES})
 
 
 set_target_properties(PySysLinkExamples PROPERTIES
@@ -46,3 +51,9 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy ${SOURCE_FILE} ${DEST_DIR}
     COMMENT "Copying system1.yaml to build/Examples"
 )
+if(PYSYSLINK_LOGGING)
+    find_package(fmt REQUIRED)
+    foreach(EXAMPLE PySysLinkExamples ExampleContinuous ExampleContinuousImplicit ExampleMultirate ExampleStep)
+        target_link_libraries(${EXAMPLE} PRIVATE fmt::fmt)
+    endforeach()
+endif()

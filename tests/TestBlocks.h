@@ -7,7 +7,6 @@
 #include <PySysLinkBase/SimulationManager.h>
 #include <PySysLinkBase/SimulationModel.h>
 #include <PySysLinkBase/SpdlogManager.h>
-#include <spdlog/spdlog.h>
 
 #include <functional>
 #include <map>
@@ -158,10 +157,7 @@ namespace TestBlocks
 
             System(double stopTime, std::map<std::string, ConfigurationValue> solver = {{"Type", std::string("odeint")}, {"ControlledSolver", std::string("runge_kutta_dopri5")}})
             {
-                if (!spdlog::get("default_pysyslink"))
-                {
-                    SpdlogManager::ConfigureDefaultLogger();
-                }
+                SpdlogManager::ConfigureDefaultLogger();
                 SpdlogManager::SetLogLevel(LogLevel::off);
                 this->options->startTime = 0.0;
                 this->options->stopTime = stopTime;

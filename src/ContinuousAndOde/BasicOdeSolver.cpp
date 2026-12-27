@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <spdlog/spdlog.h>
+#include "../Logging.h"
 #include <stdexcept>
 
 namespace PySysLinkBase
@@ -14,6 +14,7 @@ namespace PySysLinkBase
                                     : odeStepSolver(odeStepSolver), simulationModel(simulationModel), simulationBlocks(simulationBlocks), sampleTime(sampleTime), firstTimeStep(firstTimeStep),
                                     activateEvents(activateEvents), eventTolerance(eventTolerance), maximumTimeStep(maximumTimeStep)
     {
+        this->startTime = simulationOptions->startTime;
         this->continuousStatesInEachBlock = {};
         this->totalStates = 0;
         this->nextUnknownTimeHit = std::numeric_limits<double>::quiet_NaN();
@@ -37,6 +38,10 @@ namespace PySysLinkBase
             {
                 this->knownTimeHits.push_back(event);
             }
+            for (const auto& event : block->GetPeriodicKnownEvents(block->GetSampleTime(), simulationOptions->startTime))
+            {
+                this->AddPeriodicEvent(event, *block);
+            }
         }
 
         if (simulationOptions->stopTime > simulationOptions->startTime)
@@ -44,7 +49,6 @@ namespace PySysLinkBase
             this->knownTimeHits.push_back(simulationOptions->stopTime);
         }
 
-        this->startTime = simulationOptions->startTime;
         this->SortKnownTimeHits();
 
         this->nextTimeHitStates = {};
@@ -59,8 +63,66 @@ namespace PySysLinkBase
 
     void BasicOdeSolver::AlignKnownTimeHits(const std::function<double(double)>& alignTime)
     {
+        this->alignTime = alignTime;
         std::transform(this->knownTimeHits.begin(), this->knownTimeHits.end(), this->knownTimeHits.begin(), alignTime);
         this->SortKnownTimeHits();
+        for (PeriodicTimeHit& timeHit : this->periodicTimeHits)
+        {
+            timeHit.time = alignTime(timeHit.time);
+        }
+        std::make_heap(this->periodicTimeHits.begin(), this->periodicTimeHits.end(), IsLater);
+    }
+
+    void BasicOdeSolver::AddPeriodicEvent(const PeriodicEvent& event, const ISimulationBlock& block)
+    {
+        if (!(event.period > 0) || !std::isfinite(event.period) || !std::isfinite(event.offset))
+        {
+            throw std::invalid_argument("The block " + block.GetName() + " has a periodic event with period " + std::to_string(event.period) + " and offset "
+                + std::to_string(event.offset) + ". The period must be greater than 0, and both must be finite.");
+        }
+        const std::int64_t number = static_cast<std::int64_t>(std::max(0.0, std::ceil((this->startTime - event.offset) / event.period)));
+        this->periodicTimeHits.push_back({event, number, event.offset + number * event.period});
+        std::push_heap(this->periodicTimeHits.begin(), this->periodicTimeHits.end(), IsLater);
+    }
+
+    void BasicOdeSolver::PassKnownTimeHits(double currentTime)
+    {
+        // Several known time hits can be the current time with different rounding
+        auto isPassed = [currentTime](double timeHit) {
+            const bool isCurrentTime = AreTimesEqual(timeHit, currentTime);
+            if (timeHit < currentTime && !isCurrentTime)
+            {
+                throw std::runtime_error("Current time is " + std::to_string(currentTime) + " but a known time hit should have already been resolved: " + std::to_string(timeHit));
+            }
+            return isCurrentTime;
+        };
+
+        while (this->currentKnownTimeHit < this->knownTimeHits.size() && isPassed(this->knownTimeHits[this->currentKnownTimeHit]))
+        {
+            this->currentKnownTimeHit += 1;
+        }
+        while (!this->periodicTimeHits.empty() && isPassed(this->periodicTimeHits.front().time))
+        {
+            std::pop_heap(this->periodicTimeHits.begin(), this->periodicTimeHits.end(), IsLater);
+            PeriodicTimeHit& timeHit = this->periodicTimeHits.back();
+            timeHit.number += 1;
+            timeHit.time = this->alignTime(timeHit.event.offset + timeHit.number * timeHit.event.period);
+            std::push_heap(this->periodicTimeHits.begin(), this->periodicTimeHits.end(), IsLater);
+        }
+    }
+
+    double BasicOdeSolver::GetNextKnownTimeHit() const
+    {
+        double nextTimeHit = std::numeric_limits<double>::infinity();
+        if (this->currentKnownTimeHit < this->knownTimeHits.size())
+        {
+            nextTimeHit = this->knownTimeHits[this->currentKnownTimeHit];
+        }
+        if (!this->periodicTimeHits.empty())
+        {
+            nextTimeHit = std::min(nextTimeHit, this->periodicTimeHits.front().time);
+        }
+        return nextTimeHit;
     }
 
     void BasicOdeSolver::ComputeMinorOutputs(std::shared_ptr<SampleTime> sampleTime, double currentTime)
@@ -154,7 +216,7 @@ namespace PySysLinkBase
 
     const std::vector<std::pair<double, double>> BasicOdeSolver::GetEvents(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double eventTime, std::vector<double> eventTimeStates) const
     {
-        spdlog::get("default_pysyslink")->debug("Looking for events...");
+        PSL_LOG_DEBUG("engine/events", "Looking for events...");
         std::vector<std::pair<double, double>> events = {};
 
         int currentIndex = 0;
@@ -263,12 +325,12 @@ namespace PySysLinkBase
         std::tuple<bool, std::vector<double>, double> result;
         if (this->odeStepSolver->IsJacobianNeeded())
         {
-            spdlog::get("default_pysyslink")->debug("Jacobian needed");
+            PSL_LOG_DEBUG("engine/solver", "Jacobian needed");
             result = this->odeStepSolver->SolveStep(systemLambda, systemJacobianLambda, states_0, currentTime, timeStep);
         }
         else
         {
-            spdlog::get("default_pysyslink")->debug("Jacobian not needed");
+            PSL_LOG_DEBUG("engine/solver", "Jacobian not needed");
             result = this->odeStepSolver->SolveStep(systemLambda, states_0, currentTime, timeStep);
         }
         return result;
@@ -288,28 +350,14 @@ namespace PySysLinkBase
         timeStep = std::min(timeStep, this->maximumTimeStep);
         const double requestedTimeStep = timeStep;
 
-        spdlog::get("default_pysyslink")->debug("Requested step size in time {}: {}", currentTime, timeStep);
+        PSL_LOG_DEBUG("engine/solver", "Requested step size in time {}: {}", currentTime, timeStep);
 
-        double nextKnownTimeHit = nextDiscreteTimeHit;
-        if (this->currentKnownTimeHit < this->knownTimeHits.size())
-        {
-            if (currentTime == this->knownTimeHits[this->currentKnownTimeHit])
-            {
-                this->currentKnownTimeHit += 1;
-            }
-            else if (currentTime > this->knownTimeHits[this->currentKnownTimeHit])
-            {
-                throw std::runtime_error("Current time is " + std::to_string(currentTime) + " but a known time hit should have already been resolved: " + std::to_string(this->knownTimeHits[this->currentKnownTimeHit]));
-            }
-            if (this->currentKnownTimeHit < this->knownTimeHits.size())
-            {
-                nextKnownTimeHit = std::min(nextKnownTimeHit, this->knownTimeHits[this->currentKnownTimeHit]);
-            }
-        }
+        this->PassKnownTimeHits(currentTime);
+        const double nextKnownTimeHit = std::min(nextDiscreteTimeHit, this->GetNextKnownTimeHit());
         if ((currentTime + timeStep) > nextKnownTimeHit)
         {
             timeStep = nextKnownTimeHit - currentTime;
-            spdlog::get("default_pysyslink")->debug("A step size was requested, but a known time hit had to be solved before. New proposed time step: {}", timeStep);
+            PSL_LOG_DEBUG("engine/solver", "A step size was requested, but a known time hit had to be solved before. New proposed time step: {}", timeStep);
         }
 
         const std::vector<double> initialStates = this->GetStates();
@@ -323,7 +371,7 @@ namespace PySysLinkBase
             auto result = tryStep(step);
             while (!std::get<0>(result))
             {
-                spdlog::get("default_pysyslink")->debug("Step with size: {} rejected, trying new suggested step size; {}", step, std::get<2>(result));
+                PSL_LOG_DEBUG("engine/solver", "Step with size: {} rejected, trying new suggested step size; {}", step, std::get<2>(result));
                 step = std::get<2>(result);
                 result = tryStep(step);
             }
@@ -347,7 +395,7 @@ namespace PySysLinkBase
                 // Bisection. There is no event until t_1, and there is one until t_2, whose step is in result.
                 double t_1 = currentTime;
                 double t_2 = currentTime + appliedTimeStep;
-                spdlog::get("default_pysyslink")->debug("Event happened on interval {} - {}", t_1, t_2);
+                PSL_LOG_DEBUG("engine/events", "Event happened on interval {} - {}", t_1, t_2);
 
                 bool isStepRejected = false;
                 double rejectedSuggestedTimeStep = 0.0;
@@ -380,7 +428,7 @@ namespace PySysLinkBase
 
                 if (!isStepRejected)
                 {
-                    spdlog::get("default_pysyslink")->debug("Event resolved, new time hit: {}", t_2);
+                    PSL_LOG_DEBUG("engine/events", "Event resolved, new time hit: {}", t_2);
                     // The step was shortened by the event, not by the solver, so the next one can be as long as the original
                     newSuggestedTimeStep = std::max(std::get<2>(result), appliedTimeStep);
                     appliedTimeStep = t_2 - currentTime;
@@ -399,7 +447,7 @@ namespace PySysLinkBase
         this->ComputeMinorOutputs(this->sampleTime, currentTime);
 
         this->nextTimeHitStates = std::get<1>(result);
-        spdlog::get("default_pysyslink")->debug("Applied step size in time {}: {}", currentTime, appliedTimeStep);
+        PSL_LOG_DEBUG("engine/solver", "Applied step size in time {}: {}", currentTime, appliedTimeStep);
 
         if (appliedTimeStep == timeStep && timeStep < requestedTimeStep)
         {
@@ -416,14 +464,7 @@ namespace PySysLinkBase
 
     double BasicOdeSolver::GetNextTimeHit() const
     {
-        if (this->currentKnownTimeHit < this->knownTimeHits.size())
-        {
-            return std::min(this->nextUnknownTimeHit, this->knownTimeHits[this->currentKnownTimeHit]);
-        }
-        else
-        {
-            return this->nextUnknownTimeHit;
-        }
+        return std::min(this->nextUnknownTimeHit, this->GetNextKnownTimeHit());
     }
 
     double BasicOdeSolver::GetNextSuggestedTimeStep() const

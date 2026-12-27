@@ -1,5 +1,5 @@
 #include "EulerBackwardStepSolver.h"
-#include <spdlog/spdlog.h>
+#include "../Logging.h"
 #include <Eigen/Dense>
 
 namespace PySysLinkBase
@@ -37,7 +37,7 @@ namespace PySysLinkBase
             }
         }
 
-        spdlog::get("default_pysyslink")->warn("EulerBackward did not converge in {} iterations at time {}. Use a smaller FirstTimeStep, or more MaximumIterations.", this->maximumIterations, currentTime);
+        PSL_LOG_WARN("engine/solver", "EulerBackward did not converge in {} iterations at time {}. Use a smaller FirstTimeStep, or more MaximumIterations.", this->maximumIterations, currentTime);
         systemDerivatives(states_0, currentTime);
         return {true, statesEnd, timeStep};
     }

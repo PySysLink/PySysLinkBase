@@ -278,6 +278,9 @@ namespace PySysLinkBase
         bool saveToFileContinuously;
         std::string hdf5FileName;
         std::unordered_map<std::string, WriteTask> writeTasks;
+        std::string savingError; // Written by the thread, it can be read when the thread ends
+
+        void StopSaving();
     public:
         SimulationOutput(bool saveToVectors=true, bool saveToFileContinuously=false, std::string hdf5FileName="");
         ~SimulationOutput();
@@ -300,6 +303,10 @@ namespace PySysLinkBase
             double currentTime);
 
         void WriteJson(const std::string& filename) const;
+
+        // Waits until the HDF5 file has all the signals, and throws if they could not be saved. Call it after the simulation, no
+        // more values are saved to the file.
+        void FinishSaving();
     }; 
     
     template<typename T>

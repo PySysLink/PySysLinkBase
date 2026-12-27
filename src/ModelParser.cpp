@@ -11,7 +11,7 @@
 #include <type_traits>
 
 #include "ConfigurationValue.h"
-#include "spdlog/spdlog.h"
+#include "Logging.h"
 
 
 namespace PySysLinkBase
@@ -70,7 +70,7 @@ namespace PySysLinkBase
             throw std::runtime_error("Could not read file: " + filename);
         }
        
-        spdlog::get("default_pysyslink")->debug("File read: {}", filename);
+        PSL_LOG_DEBUG("engine/parsing", "File read: {}", filename);
 
         if (!(config["Blocks"] && config["Links"]))
         {
@@ -88,7 +88,7 @@ namespace PySysLinkBase
 
                 ParsedConfigurationKey parsedKey = ParseConfigurationKey(rawKey);
 
-                spdlog::get("default_pysyslink")->debug("Parsing block configuration key: {} of type {}", parsedKey.keyName, parsedKey.typeName);
+                PSL_LOG_DEBUG("engine/parsing", "Parsing block configuration key: {} of type {}", parsedKey.keyName, parsedKey.typeName);
                 blockConfiguration.insert({parsedKey.keyName, ModelParser::YamlToConfigurationValue(it->second, parsedKey.typeName)});
             }
             blocksConfigurations.push_back(blockConfiguration);
@@ -104,19 +104,19 @@ namespace PySysLinkBase
 
                 ParsedConfigurationKey parsedKey = ParseConfigurationKey(rawKey);
 
-                spdlog::get("default_pysyslink")->debug("Parsing link configuration key: {} of type {}", parsedKey.keyName, parsedKey.typeName);
+                PSL_LOG_DEBUG("engine/parsing", "Parsing link configuration key: {} of type {}", parsedKey.keyName, parsedKey.typeName);
                 linkConfiguration.insert({parsedKey.keyName, ModelParser::YamlToConfigurationValue(it->second, parsedKey.typeName)});
             }
             linksConfigurations.push_back(linkConfiguration);
         }
 
-        spdlog::get("default_pysyslink")->debug("Configurations parsed");
+        PSL_LOG_DEBUG("engine/parsing", "Configurations parsed");
 
         std::vector<std::shared_ptr<ISimulationBlock>> blocks = ModelParser::ParseBlocks(blocksConfigurations, blockFactories, blockEventsHandler);
-        spdlog::get("default_pysyslink")->debug("Blocks parsed");
+        PSL_LOG_DEBUG("engine/parsing", "Blocks parsed");
         std::vector<std::shared_ptr<PortLink>> links = ModelParser::ParseLinks(linksConfigurations, blocks);
         
-        spdlog::get("default_pysyslink")->debug("Blocks and links parsed");
+        PSL_LOG_DEBUG("engine/parsing", "Blocks and links parsed");
 
         return std::make_shared<SimulationModel>(std::move(blocks), std::move(links), blockEventsHandler);
     }
@@ -218,7 +218,7 @@ namespace PySysLinkBase
         for (int i = 0; i < blocksConfigurations.size(); i++)
         {
             std::string blockType = ConfigurationValueManager::TryGetConfigurationValue<std::string>("BlockType", blocksConfigurations[i]);
-            spdlog::get("default_pysyslink")->debug("{} being configured...", blockType);   
+            PSL_LOG_DEBUG("engine/parsing", "{} being configured...", blockType);   
             auto it = blockFactories.find(blockType);
             if (it == blockFactories.end()) {
                 throw std::invalid_argument("There is no IBlockFactory for block type: " + blockType + ". Is it supported?");

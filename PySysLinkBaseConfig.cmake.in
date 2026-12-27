@@ -13,3 +13,16 @@ set(PySysLinkBase_INCLUDE_DIRS "${CMAKE_INSTALL_PREFIX}/include")
 set(PySysLinkBase_LIBRARIES "@PACKAGE_LIBRARIES@")
 
 include("${CMAKE_CURRENT_LIST_DIR}/PySysLinkBaseTargets.cmake")
+
+# If the log messages of Logging.h are included
+set(PySysLinkBase_LOGGING @PYSYSLINK_LOGGING@)
+
+# Links what a target needs to use Logging.h, if there is something
+function(pysyslink_link_logging TARGET)
+    if(PySysLinkBase_LOGGING)
+        find_package(fmt REQUIRED)
+        target_link_libraries(${TARGET} PRIVATE fmt::fmt)
+    else()
+        target_compile_definitions(${TARGET} PRIVATE PYSYSLINK_LOGGING_DISABLED)
+    endif()
+endfunction()

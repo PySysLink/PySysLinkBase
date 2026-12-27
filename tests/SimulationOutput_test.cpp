@@ -130,3 +130,25 @@ TEST_F(SimulationOutputTest, Hdf5OfEachType)
     EXPECT_EQ(H5Easy::load<std::vector<std::string>>(file, "/Displays/text/values")[1029], "1029");
     EXPECT_EQ(H5Easy::load<std::vector<std::complex<double>>>(file, "/Displays/complex/values")[1029], std::complex<double>(1029, -1029));
 }
+
+TEST_F(SimulationOutputTest, FinishSaving)
+{
+    SimulationOutput output(false, true, this->path);
+    output.InsertFullySupportedValue("Displays", "x", 0.5, 0.0);
+    output.FinishSaving();
+    output.FinishSaving();
+    H5Easy::File file(this->path, H5Easy::File::ReadOnly);
+    EXPECT_EQ(H5Easy::load<std::vector<double>>(file, "/Displays/x/values"), (std::vector<double>{0.5}));
+}
+
+TEST_F(SimulationOutputTest, SavingFails)
+{
+    SimulationOutput output(false, true, this->path);
+    // The rows of a data set must have the same size
+    output.InsertFullySupportedValue("Displays", "matrix", DoubleMatrix(DoubleMatrix::Zero(2, 2)), 0.0);
+    for (int i = 1; i < 5000; i++)
+    {
+        output.InsertFullySupportedValue("Displays", "matrix", DoubleMatrix(DoubleMatrix::Zero(3, 3)), i);
+    }
+    EXPECT_THROW(output.FinishSaving(), std::runtime_error);
+}

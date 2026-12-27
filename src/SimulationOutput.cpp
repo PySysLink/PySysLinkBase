@@ -2,7 +2,7 @@
 #include <highfive/H5File.hpp>
 #include <highfive/H5DataSet.hpp>
 #include <highfive/H5DataSpace.hpp>
-#include <spdlog/spdlog.h>
+#include "Logging.h"
 #include <algorithm>
 #include <fstream>
 #include <stdexcept>
@@ -109,10 +109,9 @@ namespace PySysLinkBase
         {
             auto file = std::make_shared<HighFive::File>(this->hdf5FileName, HighFive::File::Overwrite);
             this->ioThread = std::thread([this, file]{
-                bool hasFailed = false;
                 for (WriteTask task; this->taskQueue.pop(task);)
                 {
-                    if (hasFailed)
+                    if (!this->savingError.empty())
                     {
                         continue;
                     }
@@ -122,8 +121,8 @@ namespace PySysLinkBase
                     }
                     catch (const std::exception& error)
                     {
-                        hasFailed = true;
-                        spdlog::get("default_pysyslink")->error("Could not save the signals to {}: {}", this->hdf5FileName, error.what());
+                        this->savingError = "Could not save the signals to " + this->hdf5FileName + ": " + error.what();
+                        PSL_LOG_WARN("engine/output", "{}. The simulation continues without saving them.", this->savingError);
                     }
                 }
                 file->flush();
@@ -133,7 +132,21 @@ namespace PySysLinkBase
 
     SimulationOutput::~SimulationOutput()
     {
-        if (this->saveToFileContinuously)
+        this->StopSaving();
+    }
+
+    void SimulationOutput::FinishSaving()
+    {
+        this->StopSaving();
+        if (!this->savingError.empty())
+        {
+            throw std::runtime_error(this->savingError);
+        }
+    }
+
+    void SimulationOutput::StopSaving()
+    {
+        if (this->ioThread.joinable())
         {
             for (auto& [path, task] : this->writeTasks)
             {

@@ -15,7 +15,7 @@
 int main() {
 
     PySysLinkBase::SpdlogManager::ConfigureDefaultLogger();
-    PySysLinkBase::SpdlogManager::SetLogLevel(PySysLinkBase::LogLevel::debug);
+    PySysLinkBase::SpdlogManager::SetLogLevel(PySysLinkBase::LogLevel::extraVerbose);
     
     std::shared_ptr<PySysLinkBase::IBlockEventsHandler> blockEventsHandler = std::make_shared<PySysLinkBase::BlockEventsHandler>();
 

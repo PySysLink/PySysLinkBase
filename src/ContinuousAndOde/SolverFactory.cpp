@@ -3,7 +3,7 @@
 #include "EulerForwardStepSolver.h"
 #include "EulerBackwardStepSolver.h"
 #include "OdeintImplicitStepSolver.h"
-#include "spdlog/spdlog.h"
+#include "../Logging.h"
 
 namespace PySysLinkBase
 {
@@ -23,7 +23,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("Absolute tolerance not found in configuration, using default value: {}", absoluteTolerance);
+                PSL_LOG_DEBUG("engine/solver", "Absolute tolerance not found in configuration, using default value: {}", absoluteTolerance);
             }
             try
             {
@@ -31,7 +31,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("Relative tolerance not found in configuration, using default value: {}", relativeTolerance);
+                PSL_LOG_DEBUG("engine/solver", "Relative tolerance not found in configuration, using default value: {}", relativeTolerance);
             }
 
             if (controlledSolver == "runge_kutta_cash_karp54")
@@ -83,7 +83,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("Maximum iterations not found in configuration, using default value: {}", maximumIterations);
+                PSL_LOG_DEBUG("engine/solver", "Maximum iterations not found in configuration, using default value: {}", maximumIterations);
             }
             try
             {
@@ -91,7 +91,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("Tolerance not found in configuration, using default value: {}", tolerance);
+                PSL_LOG_DEBUG("engine/solver", "Tolerance not found in configuration, using default value: {}", tolerance);
             }
             return std::make_shared<EulerBackwardStepSolver>(maximumIterations, tolerance);
         }
