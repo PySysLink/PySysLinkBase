@@ -1,5 +1,5 @@
 #include "SimulationManager.h"
-#include "spdlog/spdlog.h"
+#include "Logging.h"
 #include <thread>
 #include <chrono>
 #include "ContinuousAndOde/BasicOdeSolver.h"
@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <iostream>
 #include <cmath>
 
@@ -27,9 +28,9 @@ namespace PySysLinkBase
         this->blocksWithConstantSampleTime = {};
         
         this->ClassifyBlocks(orderedBlocks, blocksForEachDiscreteSampleTime, blocksWithConstantSampleTime, blocksForEachContinuousSampleTimeGroup);
-        spdlog::get("default_pysyslink")->debug("Different discrete sample times: {}", blocksForEachDiscreteSampleTime.size());
-        spdlog::get("default_pysyslink")->debug("Blocks with constant sample time: {}", blocksWithConstantSampleTime.size());
-        spdlog::get("default_pysyslink")->debug("Different continuous sample times: {}", blocksForEachContinuousSampleTimeGroup.size());
+        PSL_LOG_DEBUG("engine/sample-times", "Different discrete sample times: {}", blocksForEachDiscreteSampleTime.size());
+        PSL_LOG_DEBUG("engine/sample-times", "Blocks with constant sample time: {}", blocksWithConstantSampleTime.size());
+        PSL_LOG_DEBUG("engine/sample-times", "Different continuous sample times: {}", blocksForEachContinuousSampleTimeGroup.size());
 
         for (std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>::iterator iter = blocksForEachContinuousSampleTimeGroup.begin(); iter != blocksForEachContinuousSampleTimeGroup.end(); ++iter)
         {
@@ -43,7 +44,7 @@ namespace PySysLinkBase
                 }
                 else
                 {
-                    spdlog::get("default_pysyslink")->info("Solver for continuous sample time {} not found in configuration, using default solver.", iter->first->GetContinuousSampleTimeGroup());
+                    PSL_LOG_DEBUG("engine/solver", "Solver for continuous sample time {} not found in configuration, using default solver.", iter->first->GetContinuousSampleTimeGroup());
                     selectedKey = "default";
                 }
             }
@@ -59,7 +60,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("First time step not found in configuration, using default value: {}", firstTimeStep);
+                PSL_LOG_DEBUG("engine/solver", "First time step not found in configuration, using default value: {}", firstTimeStep);
             }
 
             bool activateEvents = true;
@@ -69,7 +70,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("Activate events not found in configuration, using default value: {}", activateEvents);
+                PSL_LOG_DEBUG("engine/solver", "Activate events not found in configuration, using default value: {}", activateEvents);
             }
             
             double eventTolerance = 1e-6;
@@ -79,7 +80,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("Event tolerance not found in configuration, using default value: {}", eventTolerance);
+                PSL_LOG_DEBUG("engine/solver", "Event tolerance not found in configuration, using default value: {}", eventTolerance);
             }
 
             double maximumTimeStep = std::numeric_limits<double>::infinity();
@@ -89,7 +90,7 @@ namespace PySysLinkBase
             }
             catch (std::out_of_range const& ex)
             {
-                spdlog::get("default_pysyslink")->debug("Maximum time step not found in configuration, the step is not limited");
+                PSL_LOG_DEBUG("engine/solver", "Maximum time step not found in configuration, the step is not limited");
             }
             if (!(maximumTimeStep > 0))
             {
@@ -108,7 +109,7 @@ namespace PySysLinkBase
         this->simulationOutput = std::make_shared<SimulationOutput>(simulationOptions->saveToVectors, simulationOptions->saveToFileContinuously, simulationOptions->hdf5FileName);
         this->simulationModel->blockEventsHandler->RegisterValueUpdateBlockEventCallback(std::bind(&SimulationManager::ValueUpdateBlockEventCallback, this, std::placeholders::_1));
         this->simulationModel->blockEventsHandler->RegisterStopSimulationBlockEventCallback([this](std::shared_ptr<StopSimulationBlockEvent> blockEvent) {
-            spdlog::get("default_pysyslink")->warn("Simulation stopped at {} s: {}", blockEvent->simulationTime, blockEvent->message);
+            PSL_LOG_WARN("engine/loop", "Simulation stopped at {} s: {}", blockEvent->simulationTime, blockEvent->message);
             this->isStopRequested = true;
         });
 
@@ -128,7 +129,7 @@ namespace PySysLinkBase
             }
             else
             {
-                spdlog::get("default_pysyslink")->error("Invalid input or output type in signal log configuration: {}", inputOrOutput);
+                PSL_LOG_ERROR("engine/signals", "Invalid input or output type in signal log configuration: {}", inputOrOutput);
             }        
         }
 
@@ -157,8 +158,8 @@ namespace PySysLinkBase
         int secondFinding = eventValueId.find("/", firstFinding + 1);
         std::string valueEventType = eventValueId.substr(firstFinding + 1, secondFinding - firstFinding - 1);
         std::string displayId = eventValueId.substr(secondFinding + 1, eventValueId.size() - secondFinding - 1);
-        spdlog::get("default_pysyslink")->debug("Value update event type: {}", valueEventType);
-        spdlog::get("default_pysyslink")->debug("Display id: {}", displayId);
+        PSL_LOG_DEBUG("engine/signals", "Value update event type: {}", valueEventType);
+        PSL_LOG_DEBUG("engine/signals", "Display id: {}", displayId);
 
         this->simulationOutput->InsertFullySupportedValue("Displays", displayId, blockEvent->value, currentTime);
     }
@@ -210,7 +211,7 @@ namespace PySysLinkBase
         };
 
         auto insertBlockInContinuousSampleTime = [](const std::shared_ptr<ISimulationBlock> block, std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>& blocksForEachContinuousSampleTimeGroup, std::shared_ptr<SampleTime> multirateSampleTime=nullptr) -> void {
-            spdlog::get("default_pysyslink")->debug("Block with continuous sample time: {}", block->GetId());
+            PSL_LOG_DEBUG("engine/sample-times", "Block with continuous sample time: {}", block->GetId());
 
             bool isAlreadyOnContinuousSampleTimes = false;
             std::shared_ptr<SampleTime> currentSampleTime;
@@ -237,11 +238,11 @@ namespace PySysLinkBase
 
             if (!isAlreadyOnContinuousSampleTimes)
             {
-                spdlog::get("default_pysyslink")->debug("Inserting onto dict");
+                PSL_LOG_DEBUG("engine/sample-times", "Inserting onto dict");
 
                 blocksForEachContinuousSampleTimeGroup.insert({keySampleTime, std::vector<std::shared_ptr<ISimulationBlock>>({block})});
             } else {
-                spdlog::get("default_pysyslink")->debug("Seems to be in dict, push back");
+                PSL_LOG_DEBUG("engine/sample-times", "Seems to be in dict, push back");
 
                 blocksForEachContinuousSampleTimeGroup[currentSampleTime].push_back(block);
             }
@@ -261,7 +262,7 @@ namespace PySysLinkBase
 
         for (const auto& block : orderedBlocks)
         {
-            spdlog::get("default_pysyslink")->debug("Block {} has sample time {}", block->GetId(), SampleTime::SampleTimeTypeString(block->GetSampleTime()->GetSampleTimeType()));
+            PSL_LOG_DEBUG("engine/sample-times", "Block {} has sample time {}", block->GetId(), SampleTime::SampleTimeTypeString(block->GetSampleTime()->GetSampleTimeType()));
             if (block->GetSampleTime()->GetSampleTimeType() == SampleTimeType::discrete)
             {
                 insertBlockInDiscreteSampleTime(block, blocksForEachDiscreteSampleTime);
@@ -451,15 +452,16 @@ namespace PySysLinkBase
 
     void SimulationManager::ReportMixedRateLink(const PortLink& link, bool isOriginContinuous, double samplePeriod) const
     {
-        const std::string discreteDescription = fmt::format("discrete, {} s", samplePeriod);
-        const std::string description = fmt::format("{} ({}) is connected directly to {} ({}).",
-            link.originBlock->GetName(), isOriginContinuous ? "continuous" : discreteDescription,
-            link.sinkBlock->GetName(), isOriginContinuous ? discreteDescription : "continuous");
-        const std::string solution = fmt::format("Add a {} block between them", isOriginContinuous ? "ContinuousToDiscrete" : "DiscreteToContinuous");
+        std::ostringstream discreteDescription;
+        discreteDescription << "discrete, " << samplePeriod << " s";
+        const std::string description =
+            link.originBlock->GetName() + " (" + (isOriginContinuous ? "continuous" : discreteDescription.str()) + ") is connected directly to " +
+            link.sinkBlock->GetName() + " (" + (isOriginContinuous ? discreteDescription.str() : "continuous") + ").";
+        const std::string solution = std::string("Add a ") + (isOriginContinuous ? "ContinuousToDiscrete" : "DiscreteToContinuous") + " block between them";
 
         if (this->simulationOptions->automaticRateTransitions)
         {
-            spdlog::get("default_pysyslink")->warn("{} The signal is {}. {} to make it explicit.",
+            PSL_LOG_WARN("engine/sample-times", "{} The signal is {}. {} to make it explicit.",
                 description, isOriginContinuous ? "sampled at each time hit of the discrete block" : "held between samples", solution);
         }
         else if (this->simulationOptions->failOnMixedRateTransition)
@@ -468,7 +470,7 @@ namespace PySysLinkBase
         }
         else
         {
-            spdlog::get("default_pysyslink")->warn("{} The solver does not stop at the samples, so the result depends on the steps that it takes. {}, or set AutomaticRateTransitions to true.",
+            PSL_LOG_WARN("engine/sample-times", "{} The solver does not stop at the samples, so the result depends on the steps that it takes. {}, or set AutomaticRateTransitions to true.",
                 description, solution);
         }
     }
@@ -477,7 +479,7 @@ namespace PySysLinkBase
     {
         if (this->hasRunFullSimulation)
         {
-            spdlog::get("default_pysyslink")->error("Simulation manager has already ran full simulation, cannot run step by step.");
+            PSL_LOG_ERROR("engine/loop", "Simulation manager has already ran full simulation, cannot run step by step.");
             return -1;
         }   
 
@@ -507,7 +509,7 @@ namespace PySysLinkBase
     {  
         if (this->isRunningStepByStep)
         {
-            spdlog::get("default_pysyslink")->error("Simulation manager is already running step by step, can not run full simulation.");
+            PSL_LOG_ERROR("engine/loop", "Simulation manager is already running step by step, can not run full simulation.");
             return this->simulationOutput;
         }   
 
@@ -517,10 +519,10 @@ namespace PySysLinkBase
         
         this->StartSimulation();
 
-        spdlog::get("default_pysyslink")->debug("Main simulation loop start");
+        PSL_LOG_DEBUG("engine/loop", "Main simulation loop start");
         do
         {
-            spdlog::get("default_pysyslink")->debug("Current time: {}", currentTime);
+            PSL_LOG_DEBUG("engine/loop", "Current time: {}", currentTime);
 
             if (simulationOptions->runInNaturalTime)
             {
@@ -529,12 +531,12 @@ namespace PySysLinkBase
                 std::this_thread::sleep_until(targetTime);
                 auto actualTime = std::chrono::system_clock::now();
                 auto elapsedRealTime = std::chrono::duration<double>(actualTime - simulationStartTime).count();
-                spdlog::get("default_pysyslink")->debug("Simulated Time: {}, Real Time Elapsed: {} seconds", currentTime, elapsedRealTime);            
+                PSL_LOG_DEBUG("engine/loop", "Simulated Time: {}, Real Time Elapsed: {} seconds", currentTime, elapsedRealTime);            
             }
 
             this->ProcessTimeHit(currentTime, this->nextSampleTimesToProcess);
         } while (this->AdvanceToNextTimeHit());
-        spdlog::get("default_pysyslink")->debug("Simulation end");
+        PSL_LOG_DEBUG("engine/loop", "Simulation end");
 
         return this->simulationOutput;
     }
@@ -542,7 +544,7 @@ namespace PySysLinkBase
     void SimulationManager::StartSimulation()
     {
         this->currentTime = simulationOptions->startTime;
-        spdlog::get("default_pysyslink")->debug("Simulation start");
+        PSL_LOG_DEBUG("engine/loop", "Simulation start");
 
         for (auto& block : blocksWithConstantSampleTime)
         {
@@ -719,7 +721,7 @@ namespace PySysLinkBase
 
     void SimulationManager::ProcessBlock(std::shared_ptr<SimulationModel> simulationModel, std::shared_ptr<ISimulationBlock> block, std::shared_ptr<SampleTime> sampleTime, double currentTime, bool isMinorStep)
     {
-        spdlog::get("default_pysyslink")->debug("Processing block: {} at time {}", block->GetId(), currentTime);
+        PSL_LOG_DEBUG("engine/loop", "Processing block: {} at time {}", block->GetId(), currentTime);
         block->ComputeOutputsOfBlock(sampleTime, currentTime, isMinorStep);
         simulationModel->PropagateOutputs(block);
     }

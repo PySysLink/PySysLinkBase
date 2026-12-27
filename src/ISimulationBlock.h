@@ -16,6 +16,13 @@
 
 namespace PySysLinkBase
 {
+    // Time hits at offset + k * period, for k = 0, 1, 2...
+    struct PeriodicEvent
+    {
+        double period;
+        double offset; // Absolute time of the first one. The ones before the start of the simulation are ignored.
+    };
+
     class ISimulationBlock {        
     protected:
         std::shared_ptr<IBlockEventsHandler> blockEventsHandler;
@@ -81,7 +88,15 @@ namespace PySysLinkBase
             return {};
         }
 
+        // Times where the solver has to make a time hit, for the events that happen once or a few times.
         virtual const std::vector<double> GetKnownEvents(const std::shared_ptr<PySysLinkBase::SampleTime> resolvedSampleTime, double simulationStartTime, double simulationEndTime) const
+        {
+            return {};
+        }
+
+        // The same for the events that repeat until the end of the simulation. The solver computes each one when it is
+        // needed, instead of having a list with all of them.
+        virtual const std::vector<PeriodicEvent> GetPeriodicKnownEvents(const std::shared_ptr<PySysLinkBase::SampleTime> resolvedSampleTime, double simulationStartTime) const
         {
             return {};
         }
