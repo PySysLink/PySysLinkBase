@@ -69,6 +69,7 @@ To help you understand how PySysLinkBase works, here are some of the main interf
   - `GetSampleTime()` and `SetSampleTime()`
   - `GetInputPorts()`, `GetOutputPorts()`
   - `ComputeOutputsOfBlock()`
+  - `UpdateStates()`, called once for each time hit after the outputs of all the blocks are computed. Blocks with memory must update it here, and not in `ComputeOutputsOfBlock()`
   
 - **ModelParser**  
   Responsible for reading a YAML model file and converting it into a simulation model (i.e. a network of blocks and links).

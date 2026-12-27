@@ -54,6 +54,11 @@ namespace PySysLinkBase
         const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> ComputeOutputsOfBlock(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double currentTime, bool isMinorStep=false);
         virtual const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> _ComputeOutputsOfBlock(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double currentTime, bool isMinorStep=false) = 0;
 
+        // Called once for each time hit of the block, after the outputs of all the blocks have been computed. The inputs
+        // are the ones for currentTime, whatever the order of the blocks is, so this is the place to update the memory
+        // of a block. The outputs for currentTime must not change.
+        virtual void UpdateStates(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double currentTime) {}
+
         bool IsBlockFreeSource() const;
         bool IsInputDirectBlockChainEnd(int inputIndex) const;
 

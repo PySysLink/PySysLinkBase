@@ -28,11 +28,27 @@ namespace PySysLinkBase
             }
             
         }
+        else if (blockEvent->eventTypeId == "StopSimulation")
+        {
+            std::shared_ptr<StopSimulationBlockEvent> stopSimulationBlockEvent = std::dynamic_pointer_cast<StopSimulationBlockEvent>(blockEvent);
+
+            if (!stopSimulationBlockEvent) throw std::bad_cast();
+
+            for (const auto& callback : this->stopSimulationBlockEventCallbacks)
+            {
+                callback(stopSimulationBlockEvent);
+            }
+        }
     }
 
     void BlockEventsHandler::RegisterValueUpdateBlockEventCallback(std::function<void (std::shared_ptr<ValueUpdateBlockEvent>)> callback)
     {
         this->valueUpdateBlockEventCallbacks.push_back(callback);
+    }
+
+    void BlockEventsHandler::RegisterStopSimulationBlockEventCallback(std::function<void (std::shared_ptr<StopSimulationBlockEvent>)> callback)
+    {
+        this->stopSimulationBlockEventCallbacks.push_back(callback);
     }
 
 } // namespace PySysLinkBase

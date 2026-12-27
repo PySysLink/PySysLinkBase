@@ -4,9 +4,11 @@
 #include "IOdeStepSolver.h"
 #include "ISimulationBlockWithContinuousStates.h"
 #include "../SimulationModel.h"
+#include <limits>
 #include <memory>
 #include <vector>
 #include "../SimulationOptions.h"
+#include "../TimeComparison.h"
 
 namespace PySysLinkBase
 {
@@ -21,7 +23,9 @@ namespace PySysLinkBase
             int totalStates;
 
             std::vector<double> knownTimeHits = {};
-            int currentKnownTimeHit = 0;
+            std::size_t currentKnownTimeHit = 0;
+            double startTime;
+            void SortKnownTimeHits();
             double nextUnknownTimeHit;
             double nextSuggestedTimeStep;
             std::vector<double> nextTimeHitStates;
@@ -41,6 +45,7 @@ namespace PySysLinkBase
 
             bool activateEvents;
             double eventTolerance;
+            double maximumTimeStep;
             const std::vector<std::pair<double, double>> GetEvents(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double eventTime, std::vector<double> eventTimeStates) const;
 
             // Event values of the blocks for some candidate states. Leaves the blocks with those states.
@@ -55,11 +60,18 @@ namespace PySysLinkBase
             BasicOdeSolver(std::shared_ptr<IOdeStepSolver> odeStepSolver, std::shared_ptr<SimulationModel> simulationModel, 
                             std::vector<std::shared_ptr<ISimulationBlock>> simulationBlocks, std::shared_ptr<SampleTime> sampleTime, 
                             std::shared_ptr<SimulationOptions> simulationOptions,
-                            double firstTimeStep = 1e-6, bool activateEvents=true, double eventTolerance=1e-6);
+                            double firstTimeStep = 1e-6, bool activateEvents=true, double eventTolerance=1e-6,
+                            double maximumTimeStep = std::numeric_limits<double>::infinity());
+
+            // Makes the solver stop at the time hits of the discrete blocks that share signals with the continuous ones
+            void AddKnownTimeHits(const std::vector<double>& timeHits);
+
+            // The same time computed in two ways can have different rounding. Uses the given ones when they are almost equal.
+            void AlignKnownTimeHits(const std::vector<double>& sortedTimeHits);
             
             void UpdateStatesToNextTimeHits();
+            // Solves the step from currentTime, starting with the states and inputs that the blocks have now
             void DoStep(double currentTime, double timeStep);
-            void ComputeMajorOutputs(double currentTime);
 
             double GetNextTimeHit() const;
             double GetNextSuggestedTimeStep() const;

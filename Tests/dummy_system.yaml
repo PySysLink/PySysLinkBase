@@ -1,26 +1,38 @@
 Blocks:
-  - Id: dummy1
-    Name: Dummy Block 1
-    BlockType: dummy
-    BlockClass: dummy/Initial
-  - Id: dummy2
-    Name: Dummy Block 2
-    BlockType: dummy
-    BlockClass: dummy/Intermediate
-  - Id: dummy3
-    Name: Dummy Block 3
-    BlockType: dummy
-    BlockClass: dummy/Final
+  - Id[string]: dummy1
+    Name[string]: Dummy Block 1
+    BlockType[string]: dummy
+    BlockClass[string]: dummy/Initial
+    InputPortNumber[int]: 1
+    InputPortTypes[vector<string>]: [FullySupportedSignalValue.double]
+    OutputPortNumber[int]: 1
+    OutputPortTypes[vector<string>]: [FullySupportedSignalValue.double]
+  - Id[string]: dummy2
+    Name[string]: Dummy Block 2
+    BlockType[string]: dummy
+    BlockClass[string]: dummy/Intermediate
+    InputPortNumber[int]: 1
+    InputPortTypes[vector<string>]: [FullySupportedSignalValue.double]
+    OutputPortNumber[int]: 1
+    OutputPortTypes[vector<string>]: [FullySupportedSignalValue.double]
+  - Id[string]: dummy3
+    Name[string]: Dummy Block 3
+    BlockType[string]: dummy
+    BlockClass[string]: dummy/Final
+    InputPortNumber[int]: 1
+    InputPortTypes[vector<string>]: [FullySupportedSignalValue.double]
+    OutputPortNumber[int]: 1
+    OutputPortTypes[vector<string>]: [FullySupportedSignalValue.double]
 Links:
-  - Id: link1
-    Name: link1
-    SourceBlockId: dummy1
-    SourcePortIdx: 0
-    DestinationBlockId: dummy2
-    DestinationPortIdx: 0
-  - Id: link2
-    Name: link2
-    SourceBlockId: dummy2
-    SourcePortIdx: 0
-    DestinationBlockId: dummy3
-    DestinationPortIdx: 0
+  - Id[string]: link1
+    Name[string]: link1
+    SourceBlockId[string]: dummy1
+    SourcePortIdx[int]: 0
+    DestinationBlockId[string]: dummy2
+    DestinationPortIdx[int]: 0
+  - Id[string]: link2
+    Name[string]: link2
+    SourceBlockId[string]: dummy2
+    SourcePortIdx[int]: 0
+    DestinationBlockId[string]: dummy3
+    DestinationPortIdx[int]: 0

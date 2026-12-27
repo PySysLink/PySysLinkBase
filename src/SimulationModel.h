@@ -1,6 +1,8 @@
 #ifndef SRC_SIMULATION_MODEL
 #define SRC_SIMULATION_MODEL
 
+#include <string>
+#include <unordered_map>
 #include <vector>
 #include "ISimulationBlock.h"
 #include "PortLink.h"
@@ -24,18 +26,20 @@ namespace PySysLinkBase
         const std::pair<std::vector<std::shared_ptr<ISimulationBlock>>, std::vector<int>> GetConnectedBlocks(const std::shared_ptr<ISimulationBlock> originBlock, int outputPortIndex) const;
         const std::shared_ptr<ISimulationBlock> GetOriginBlock(const std::shared_ptr<ISimulationBlock> sinkBlock, int inputPortIndex) const;
 
-        const std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> GetDirectBlockChains();
+        // Blocks in the order in which their outputs have to be computed. The ones that do not need their inputs to
+        // compute their outputs are first. Throws if there is an algebraic loop.
+        const std::vector<std::shared_ptr<ISimulationBlock>> GetOrderedBlocks() const;
 
-        const std::vector<std::shared_ptr<ISimulationBlock>> OrderBlockChainsOntoFreeOrder(const std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> directBlockChains);
+        // Copies the outputs of the block to the inputs connected to them
+        void PropagateOutputs(const std::shared_ptr<ISimulationBlock>& block);
         
         void PropagateSampleTimes();
 
     private:
-        const std::vector<std::shared_ptr<ISimulationBlock>> GetFreeSourceBlocks();
+        // For each block, the input ports connected to each output
+        std::unordered_map<const ISimulationBlock*, std::vector<std::vector<std::shared_ptr<InputPort>>>> connectedPorts;
 
-        std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> GetDirectBlockChainsOfSourceBlock(std::shared_ptr<ISimulationBlock> freeSourceBlock);
-        
-        void FindChains(std::shared_ptr<ISimulationBlock> currentBlock, std::vector<std::shared_ptr<ISimulationBlock>> currentChain, std::vector<std::vector<std::shared_ptr<ISimulationBlock>>>& resultChains);
+        std::string DescribeAlgebraicLoop(const std::vector<std::vector<std::size_t>>& origins, const std::vector<bool>& isOrdered) const;
     };
 }
 

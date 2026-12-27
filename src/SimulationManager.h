@@ -28,6 +28,19 @@ namespace PySysLinkBase
         bool isRunningStepByStep = false;
         bool isFirstStepDone = false;
         std::vector<std::shared_ptr<SampleTime>> nextSampleTimesToProcess = {};
+        std::size_t nextDiscreteTimeHitIndex = 0;
+        bool isStopRequested = false;
+
+        struct BlockToProcess
+        {
+            std::shared_ptr<ISimulationBlock> block;
+            std::vector<std::shared_ptr<SampleTime>> sampleTimes; // More than one for the multirate blocks
+            // The ones at each side of the block, null if constant or not specified by a multirate block
+            std::shared_ptr<SampleTime> inputSampleTime = nullptr;
+            std::shared_ptr<SampleTime> outputSampleTime = nullptr;
+        };
+        std::vector<BlockToProcess> freeSourcesToProcess = {};
+        std::vector<BlockToProcess> otherBlocksToProcess = {};
 
         void ClassifyBlocks(std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>> orderedBlocks, 
                             std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>& blocksForEachDiscreteSampleTime,
@@ -38,8 +51,13 @@ namespace PySysLinkBase
 
         void GetTimeHitsToSampleTimes(std::shared_ptr<SimulationOptions> simulationOptions, std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>> blocksForEachDiscreteSampleTime);
 
-        std::tuple<double, int, std::vector<std::shared_ptr<SampleTime>>> GetNearestTimeHit(int nextDiscreteTimeHitToProcessIndex);
-        std::tuple<double, std::vector<std::shared_ptr<SampleTime>>> GetNearestTimeHit(double currentTime);
+        // Sets currentTime and nextSampleTimesToProcess to the next time hit. Returns false when there are no more.
+        bool AdvanceToNextTimeHit();
+        std::vector<double> GetTimeHitsOfSamplePeriod(double samplePeriod) const;
+        // Makes the solvers stop at the time hits of the discrete blocks that share signals with the continuous ones
+        void AddDiscreteTimeHitsToSolvers();
+        // Warns about a link between a continuous and a discrete block, or throws, depending on the options
+        void ReportMixedRateLink(const PortLink& link, bool isOriginContinuous, double samplePeriod) const;
 
 
         std::map<std::shared_ptr<SampleTime>, std::shared_ptr<BasicOdeSolver>> odeSolversForEachContinuousSampleTimeGroup;
@@ -47,9 +65,6 @@ namespace PySysLinkBase
         std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>> blocksForEachDiscreteSampleTime;
         std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>> blocksForEachContinuousSampleTimeGroup;
         std::vector<std::shared_ptr<ISimulationBlock>> blocksWithConstantSampleTime;
-
-        bool IsBlockInSampleTimes(const std::shared_ptr<ISimulationBlock>& block, const std::vector<std::shared_ptr<SampleTime>>& sampleTimes, 
-                                            const std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>& blockMap);
 
         std::map<double, std::vector<std::shared_ptr<SampleTime>>> timeHitsToSampleTimes;
         std::vector<double> timeHits;
@@ -71,8 +86,9 @@ namespace PySysLinkBase
 
         std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>> orderedBlocks;
 
-        void ProcessBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>> sampleTimes, bool isMinorStep=false);
-        void MakeFirstSimulationStep();
+        // For the blocks with any of the sample times, first the outputs of all of them and then their states
+        void ProcessBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>>& sampleTimes);
+        void StartSimulation();
         void ProcessTimeHit(double time, const std::vector<std::shared_ptr<SampleTime>>& sampleTimesToProcess);
 
         std::vector<std::shared_ptr<ISimulationBlock>> simulationBlocksForceOutputUpdate = {};

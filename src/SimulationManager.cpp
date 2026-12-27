@@ -7,7 +7,11 @@
 #include "ContinuousAndOde/EulerForwardStepSolver.h"
 #include "ContinuousAndOde/OdeintStepSolver.h"
 #include "ContinuousAndOde/SolverFactory.h"
+#include "TimeComparison.h"
+#include <algorithm>
+#include <cstdint>
 #include <limits>
+#include <set>
 #include <iostream>
 #include <cmath>
 
@@ -16,8 +20,7 @@ namespace PySysLinkBase
     SimulationManager::SimulationManager(std::shared_ptr<SimulationModel> simulationModel, std::shared_ptr<SimulationOptions> simulationOptions)
                                         : simulationModel(simulationModel), simulationOptions(simulationOptions)
     {
-        std::vector<std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>>> blockChains = simulationModel->GetDirectBlockChains();
-        this->orderedBlocks = simulationModel->OrderBlockChainsOntoFreeOrder(blockChains);
+        this->orderedBlocks = simulationModel->GetOrderedBlocks();
         
         this->blocksForEachDiscreteSampleTime = {};
         this->blocksForEachContinuousSampleTimeGroup = {};
@@ -79,16 +82,35 @@ namespace PySysLinkBase
                 spdlog::get("default_pysyslink")->debug("Event tolerance not found in configuration, using default value: {}", eventTolerance);
             }
 
+            double maximumTimeStep = std::numeric_limits<double>::infinity();
+            try
+            {
+                maximumTimeStep = ConfigurationValueManager::TryGetConfigurationValue<double>("MaximumTimeStep", this->simulationOptions->solversConfiguration[selectedKey]);
+            }
+            catch (std::out_of_range const& ex)
+            {
+                spdlog::get("default_pysyslink")->debug("Maximum time step not found in configuration, the step is not limited");
+            }
+            if (!(maximumTimeStep > 0))
+            {
+                throw std::invalid_argument("MaximumTimeStep must be greater than 0.");
+            }
+
             odeStepSolver = SolverFactory::CreateOdeStepSolver(this->simulationOptions->solversConfiguration[selectedKey]);
 
-            std::shared_ptr<BasicOdeSolver> odeSolver = std::make_shared<BasicOdeSolver>(odeStepSolver, this->simulationModel, iter->second, iter->first, this->simulationOptions, firstTimeStep, activateEvents, eventTolerance);
+            std::shared_ptr<BasicOdeSolver> odeSolver = std::make_shared<BasicOdeSolver>(odeStepSolver, this->simulationModel, iter->second, iter->first, this->simulationOptions, firstTimeStep, activateEvents, eventTolerance, maximumTimeStep);
             this->odeSolversForEachContinuousSampleTimeGroup.insert({iter->first, odeSolver});
         }
 
         this->GetTimeHitsToSampleTimes(simulationOptions, blocksForEachDiscreteSampleTime);
+        this->AddDiscreteTimeHitsToSolvers();
 
         this->simulationOutput = std::make_shared<SimulationOutput>(simulationOptions->saveToVectors, simulationOptions->saveToFileContinuously, simulationOptions->hdf5FileName);
         this->simulationModel->blockEventsHandler->RegisterValueUpdateBlockEventCallback(std::bind(&SimulationManager::ValueUpdateBlockEventCallback, this, std::placeholders::_1));
+        this->simulationModel->blockEventsHandler->RegisterStopSimulationBlockEventCallback([this](std::shared_ptr<StopSimulationBlockEvent> blockEvent) {
+            spdlog::get("default_pysyslink")->warn("Simulation stopped at {} s: {}", blockEvent->simulationTime, blockEvent->message);
+            this->isStopRequested = true;
+        });
 
         for (const auto& blockIdInputOrOutputAndIndexToLog : simulationOptions->blockIdsInputOrOutputAndIndexesToLog)
         {
@@ -225,6 +247,18 @@ namespace PySysLinkBase
             }
         };
 
+        auto findSampleTime = [](const auto& blocksForEachSampleTime, const std::shared_ptr<SampleTime>& sampleTime) -> std::shared_ptr<SampleTime> {
+            for (const auto& [candidate, blocks] : blocksForEachSampleTime)
+            {
+                if (sampleTime->GetSampleTimeType() == SampleTimeType::discrete ? candidate->GetDiscreteSampleTime() == sampleTime->GetDiscreteSampleTime()
+                                                                                : candidate->GetContinuousSampleTimeGroup() == sampleTime->GetContinuousSampleTimeGroup())
+                {
+                    return candidate;
+                }
+            }
+            throw std::logic_error("Sample time not found.");
+        };
+
         for (const auto& block : orderedBlocks)
         {
             spdlog::get("default_pysyslink")->debug("Block {} has sample time {}", block->GetId(), SampleTime::SampleTimeTypeString(block->GetSampleTime()->GetSampleTimeType()));
@@ -266,6 +300,131 @@ namespace PySysLinkBase
             {
                 throw std::invalid_argument("Sample time of type " + SampleTime::SampleTimeTypeString(block->GetSampleTime()->GetSampleTimeType()) + " should not be in simulation manager.");
             }
+
+            BlockToProcess blockToProcess{block, {}};
+            const bool isMultirate = block->GetSampleTime()->GetSampleTimeType() == SampleTimeType::multirate;
+            const auto blockSampleTimes = isMultirate ? block->GetSampleTime()->GetMultirateSampleTimes() : std::vector<std::shared_ptr<SampleTime>>{block->GetSampleTime()};
+            const int inputIndex = isMultirate ? block->GetSampleTime()->GetInputMultirateSampleTimeIndex() : 0;
+            const int outputIndex = isMultirate ? block->GetSampleTime()->GetOutputMultirateSampleTimeIndex() : 0;
+            for (int i = 0; i < static_cast<int>(blockSampleTimes.size()); i++)
+            {
+                std::shared_ptr<SampleTime> sampleTime;
+                if (blockSampleTimes[i]->GetSampleTimeType() == SampleTimeType::discrete)
+                {
+                    sampleTime = findSampleTime(blocksForEachDiscreteSampleTime, blockSampleTimes[i]);
+                }
+                else if (blockSampleTimes[i]->GetSampleTimeType() == SampleTimeType::continuous)
+                {
+                    sampleTime = findSampleTime(blocksForEachContinuousSampleTimeGroup, blockSampleTimes[i]);
+                }
+                else
+                {
+                    continue;
+                }
+                blockToProcess.sampleTimes.push_back(sampleTime);
+                if (i == inputIndex)
+                {
+                    blockToProcess.inputSampleTime = sampleTime;
+                }
+                if (i == outputIndex)
+                {
+                    blockToProcess.outputSampleTime = sampleTime;
+                }
+            }
+            (block->IsBlockFreeSource() ? this->freeSourcesToProcess : this->otherBlocksToProcess).push_back(blockToProcess);
+        }
+    }
+
+    std::vector<double> SimulationManager::GetTimeHitsOfSamplePeriod(double samplePeriod) const
+    {
+        const double samples = (this->simulationOptions->stopTime - this->simulationOptions->startTime) / samplePeriod;
+        const std::int64_t lastSample = static_cast<std::int64_t>(std::floor(samples + 1e-9 * std::max(1.0, std::min(samples, 1e5))));
+        std::vector<double> timeHits;
+        for (std::int64_t i = 0; i <= lastSample; i++)
+        {
+            timeHits.push_back(std::min(this->simulationOptions->startTime + i * samplePeriod, this->simulationOptions->stopTime));
+        }
+        return timeHits;
+    }
+
+    void SimulationManager::AddDiscreteTimeHitsToSolvers()
+    {
+        auto isMixed = [](const std::shared_ptr<SampleTime>& continuous, const std::shared_ptr<SampleTime>& discrete) {
+            return continuous && discrete && continuous->GetSampleTimeType() == SampleTimeType::continuous && discrete->GetSampleTimeType() == SampleTimeType::discrete;
+        };
+
+        std::set<std::pair<std::shared_ptr<SampleTime>, std::shared_ptr<SampleTime>>> connectedSampleTimes; // continuous, discrete
+        std::unordered_map<const ISimulationBlock*, const BlockToProcess*> blocksToProcess;
+        for (const auto* blocks : {&this->freeSourcesToProcess, &this->otherBlocksToProcess})
+        {
+            for (const auto& blockToProcess : *blocks)
+            {
+                blocksToProcess[blockToProcess.block.get()] = &blockToProcess;
+
+                // The blocks with both kinds of sample time are the ones that convert between them
+                for (const auto& continuous : blockToProcess.sampleTimes)
+                {
+                    for (const auto& discrete : blockToProcess.sampleTimes)
+                    {
+                        if (isMixed(continuous, discrete))
+                        {
+                            connectedSampleTimes.insert({continuous, discrete});
+                        }
+                    }
+                }
+            }
+        }
+
+        for (const auto& link : this->simulationModel->portLinks)
+        {
+            const auto& originSampleTime = blocksToProcess.at(link->originBlock.get())->outputSampleTime;
+            const auto& sinkSampleTime = blocksToProcess.at(link->sinkBlock.get())->inputSampleTime;
+            const bool isOriginContinuous = isMixed(originSampleTime, sinkSampleTime);
+            if (!isOriginContinuous && !isMixed(sinkSampleTime, originSampleTime))
+            {
+                continue;
+            }
+
+            const auto& continuous = isOriginContinuous ? originSampleTime : sinkSampleTime;
+            const auto& discrete = isOriginContinuous ? sinkSampleTime : originSampleTime;
+            this->ReportMixedRateLink(*link, isOriginContinuous, discrete->GetDiscreteSampleTime());
+            if (this->simulationOptions->automaticRateTransitions)
+            {
+                connectedSampleTimes.insert({continuous, discrete});
+            }
+        }
+
+        for (const auto& [continuous, discrete] : connectedSampleTimes)
+        {
+            this->odeSolversForEachContinuousSampleTimeGroup[continuous]->AddKnownTimeHits(this->GetTimeHitsOfSamplePeriod(discrete->GetDiscreteSampleTime()));
+        }
+        for (const auto& [continuous, odeSolver] : this->odeSolversForEachContinuousSampleTimeGroup)
+        {
+            odeSolver->AlignKnownTimeHits(this->timeHits);
+        }
+    }
+
+    void SimulationManager::ReportMixedRateLink(const PortLink& link, bool isOriginContinuous, double samplePeriod) const
+    {
+        const std::string discreteDescription = fmt::format("discrete, {} s", samplePeriod);
+        const std::string description = fmt::format("{} ({}) is connected directly to {} ({}).",
+            link.originBlock->GetName(), isOriginContinuous ? "continuous" : discreteDescription,
+            link.sinkBlock->GetName(), isOriginContinuous ? discreteDescription : "continuous");
+        const std::string solution = fmt::format("Add a {} block between them", isOriginContinuous ? "ContinuousToDiscrete" : "DiscreteToContinuous");
+
+        if (this->simulationOptions->automaticRateTransitions)
+        {
+            spdlog::get("default_pysyslink")->warn("{} The signal is {}. {} to make it explicit.",
+                description, isOriginContinuous ? "sampled at each time hit of the discrete block" : "held between samples", solution);
+        }
+        else if (this->simulationOptions->failOnMixedRateTransition)
+        {
+            throw std::invalid_argument(description + " " + solution + ", or set AutomaticRateTransitions to true.");
+        }
+        else
+        {
+            spdlog::get("default_pysyslink")->warn("{} The solver does not stop at the samples, so the result depends on the steps that it takes. {}, or set AutomaticRateTransitions to true.",
+                description, solution);
         }
     }
 
@@ -275,27 +434,19 @@ namespace PySysLinkBase
 
         for (std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>::iterator iter = blocksForEachDiscreteSampleTime.begin(); iter != blocksForEachDiscreteSampleTime.end(); ++iter)
         {
-            double samplePeriod = iter->first->GetDiscreteSampleTime();
-            int numberOfSamples = (simulationOptions->stopTime - simulationOptions->startTime) / samplePeriod;
-            for (int i = 0; i < numberOfSamples; i++)
+            for (const double t : this->GetTimeHitsOfSamplePeriod(iter->first->GetDiscreteSampleTime()))
             {
-                double t = simulationOptions->startTime + i * samplePeriod;
-                if (timeHitsToSampleTimes.find(t) == timeHitsToSampleTimes.end()) 
+                // Multiples of different periods can be the same time with different rounding
+                auto timeHit = timeHitsToSampleTimes.lower_bound(t);
+                if (timeHit != timeHitsToSampleTimes.begin() && AreTimesEqual(std::prev(timeHit)->first, t))
                 {
-                    timeHitsToSampleTimes.insert({t, std::vector<std::shared_ptr<SampleTime>>({iter->first})});
-                } else {
-                    timeHitsToSampleTimes[t].push_back(iter->first);
+                    timeHit = std::prev(timeHit);
                 }
-            }
-            if ((simulationOptions->startTime + (numberOfSamples - 1) * samplePeriod) < simulationOptions->stopTime) 
-            {
-                double t = simulationOptions->stopTime;
-                if (timeHitsToSampleTimes.find(t) == timeHitsToSampleTimes.end()) 
+                if (timeHit == timeHitsToSampleTimes.end() || !AreTimesEqual(timeHit->first, t))
                 {
-                    timeHitsToSampleTimes.insert({t, std::vector<std::shared_ptr<SampleTime>>({iter->first})});
-                } else {
-                    timeHitsToSampleTimes[t].push_back(iter->first);
+                    timeHit = timeHitsToSampleTimes.insert(timeHit, {t, {}});
                 }
+                timeHit->second.push_back(iter->first);
             }
         }
 
@@ -320,25 +471,17 @@ namespace PySysLinkBase
         
         if (!this->isFirstStepDone)
         {
-            this->currentTime = 0;
             this->isFirstStepDone = true;
-            this->MakeFirstSimulationStep();
-
-            std::tuple<double, std::vector<std::shared_ptr<PySysLinkBase::SampleTime>>> nextTimeHitAndSampleTimes = this->GetNearestTimeHit(this->currentTime);
-            this->currentTime = std::get<0>(nextTimeHitAndSampleTimes);
-            this->nextSampleTimesToProcess = std::get<1>(nextTimeHitAndSampleTimes);
-            return this->currentTime;
+            this->StartSimulation();
         }
-        else
+
+        this->ProcessTimeHit(this->currentTime, this->nextSampleTimesToProcess);
+        if (!this->AdvanceToNextTimeHit())
         {
-            this->ProcessTimeHit(this->currentTime, this->nextSampleTimesToProcess);
-
-            std::tuple<double, std::vector<std::shared_ptr<PySysLinkBase::SampleTime>>> nextTimeHitAndSampleTimes = this->GetNearestTimeHit(this->currentTime);
-            
-            this->currentTime = std::get<0>(nextTimeHitAndSampleTimes);
-            this->nextSampleTimesToProcess = std::get<1>(nextTimeHitAndSampleTimes);
-            return this->currentTime;
+            this->currentTime = this->simulationOptions->stopTime;
+            this->nextSampleTimesToProcess = {};
         }
+        return this->currentTime;
     }
 
     std::shared_ptr<SimulationOutput> SimulationManager::GetSimulationOutput()
@@ -358,34 +501,16 @@ namespace PySysLinkBase
 
         auto simulationStartTime = std::chrono::system_clock::now();
         
-        this->MakeFirstSimulationStep();
-
-        int nextDiscreteTimeHitToProcessIndex = 0;
+        this->StartSimulation();
 
         spdlog::get("default_pysyslink")->debug("Main simulation loop start");
-        while (currentTime < simulationOptions->stopTime)
+        do
         {
-            std::tuple<double, int, std::vector<std::shared_ptr<SampleTime>>> timeIndexAndSampleTimes = this->GetNearestTimeHit(nextDiscreteTimeHitToProcessIndex);
-            double nearestTimeHit = std::get<0>(timeIndexAndSampleTimes);
-            nextDiscreteTimeHitToProcessIndex = std::get<1>(timeIndexAndSampleTimes);
-            std::vector<std::shared_ptr<SampleTime>> sampleTimesToProcess = std::get<2>(timeIndexAndSampleTimes);
-            
-            if (nextDiscreteTimeHitToProcessIndex == -1)
-            {
-                break;
-            }
-
-            if (nearestTimeHit > simulationOptions->stopTime) 
-            {
-                nearestTimeHit = simulationOptions->stopTime;
-            }
-
-            currentTime = nearestTimeHit;
             spdlog::get("default_pysyslink")->debug("Current time: {}", currentTime);
 
             if (simulationOptions->runInNaturalTime)
             {
-                auto targetTime = simulationStartTime + std::chrono::duration<double>(currentTime/simulationOptions->naturalTimeSpeedMultiplier);
+                auto targetTime = simulationStartTime + std::chrono::duration<double>((currentTime - simulationOptions->startTime)/simulationOptions->naturalTimeSpeedMultiplier);
 
                 std::this_thread::sleep_until(targetTime);
                 auto actualTime = std::chrono::system_clock::now();
@@ -393,14 +518,14 @@ namespace PySysLinkBase
                 spdlog::get("default_pysyslink")->debug("Simulated Time: {}, Real Time Elapsed: {} seconds", currentTime, elapsedRealTime);            
             }
 
-            this->ProcessTimeHit(currentTime, sampleTimesToProcess);
-        }
+            this->ProcessTimeHit(currentTime, this->nextSampleTimesToProcess);
+        } while (this->AdvanceToNextTimeHit());
         spdlog::get("default_pysyslink")->debug("Simulation end");
 
         return this->simulationOutput;
     }
 
-    void SimulationManager::MakeFirstSimulationStep()
+    void SimulationManager::StartSimulation()
     {
         this->currentTime = simulationOptions->startTime;
         spdlog::get("default_pysyslink")->debug("Simulation start");
@@ -410,12 +535,18 @@ namespace PySysLinkBase
             this->ProcessBlock(simulationModel, block, block->GetSampleTime(), currentTime);
         }
 
-        for (std::map<std::shared_ptr<SampleTime>, std::shared_ptr<BasicOdeSolver>>::iterator iter = this->odeSolversForEachContinuousSampleTimeGroup.begin(); iter != this->odeSolversForEachContinuousSampleTimeGroup.end(); ++iter)
+        // All the other blocks have a time hit at the start
+        this->nextSampleTimesToProcess = {};
+        for (const auto& [sampleTime, odeSolver] : this->odeSolversForEachContinuousSampleTimeGroup)
         {
-            spdlog::get("default_pysyslink")->debug("First simulation step with continuous blocks of group {}", iter->first->GetContinuousSampleTimeGroup());
-            iter->second->DoStep(currentTime, iter->second->firstTimeStep);
-            iter->second->ComputeMajorOutputs(currentTime);
+            this->nextSampleTimesToProcess.push_back(sampleTime);
         }
+        if (!this->timeHits.empty())
+        {
+            const auto& discreteSampleTimes = this->timeHitsToSampleTimes[this->timeHits[0]];
+            this->nextSampleTimesToProcess.insert(this->nextSampleTimesToProcess.end(), discreteSampleTimes.begin(), discreteSampleTimes.end());
+        }
+        this->nextDiscreteTimeHitIndex = 1;
     }
 
     void SimulationManager::ProcessTimeHit(double currentTime, const std::vector<std::shared_ptr<SampleTime>>& sampleTimesToProcess)
@@ -426,220 +557,139 @@ namespace PySysLinkBase
         }
         this->simulationBlocksForceOutputUpdate.clear();
 
-        if (sampleTimesToProcess.size() < 2)
+        for (const auto& sampleTime : sampleTimesToProcess)
         {
-            for (const auto& sampleTime : sampleTimesToProcess)
+            if (sampleTime->GetSampleTimeType() == SampleTimeType::continuous)
             {
-                spdlog::get("default_pysyslink")->debug("Solving sample time of type: {}", SampleTime::SampleTimeTypeString(sampleTime->GetSampleTimeType()));            
-                if (sampleTime->GetSampleTimeType() == SampleTimeType::discrete)
+                this->odeSolversForEachContinuousSampleTimeGroup[sampleTime]->UpdateStatesToNextTimeHits();
+            }
+        }
+
+        this->ProcessBlocksInSampleTimes(sampleTimesToProcess);
+
+        if (this->isStopRequested || currentTime >= this->simulationOptions->stopTime)
+        {
+            return;
+        }
+
+        // With the outputs of all the blocks known, solve the step that starts now
+        for (const auto& sampleTime : sampleTimesToProcess)
+        {
+            if (sampleTime->GetSampleTimeType() == SampleTimeType::continuous)
+            {
+                auto odeSolver = this->odeSolversForEachContinuousSampleTimeGroup[sampleTime];
+                const double suggestedTimeStep = odeSolver->GetNextSuggestedTimeStep();
+                odeSolver->DoStep(currentTime, std::isnan(suggestedTimeStep) ? odeSolver->firstTimeStep : suggestedTimeStep);
+            }
+        }
+    }
+
+    void SimulationManager::ProcessBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>>& sampleTimes)
+    {
+        auto isActive = [&sampleTimes](const std::shared_ptr<SampleTime>& sampleTime) {
+            return std::find(sampleTimes.begin(), sampleTimes.end(), sampleTime) != sampleTimes.end();
+        };
+        auto computeOutputs = [&](const BlockToProcess& blockToProcess) {
+            bool isProcessed = false;
+            for (const auto& sampleTime : blockToProcess.sampleTimes)
+            {
+                if (isActive(sampleTime))
                 {
-                    for (auto& block : blocksForEachDiscreteSampleTime[sampleTime])
+                    blockToProcess.block->ComputeOutputsOfBlock(sampleTime, this->currentTime, false);
+                    isProcessed = true;
+                }
+            }
+            return isProcessed;
+        };
+
+        // Safety net for the blocks that declare their inputs without direct feedthrough, but still read them when
+        // computing their outputs instead of in UpdateStates. The outputs of the free sources are copied once all of
+        // them are computed, so the result of those blocks does not depend on the order (although it is one sample late).
+        // The blocks that follow the declaration do not need this.
+        // TODO: Reevaluate if this is needed once the blocks of all the plugins (FMU, shared library...) use UpdateStates.
+        std::vector<const BlockToProcess*> processedFreeSources;
+        for (const auto& blockToProcess : this->freeSourcesToProcess)
+        {
+            if (computeOutputs(blockToProcess))
+            {
+                processedFreeSources.push_back(&blockToProcess);
+            }
+        }
+        for (const auto* blockToProcess : processedFreeSources)
+        {
+            this->simulationModel->PropagateOutputs(blockToProcess->block);
+        }
+
+        for (const auto& blockToProcess : this->otherBlocksToProcess)
+        {
+            if (computeOutputs(blockToProcess))
+            {
+                this->simulationModel->PropagateOutputs(blockToProcess.block);
+            }
+        }
+
+        for (const auto* blocksToProcess : {&this->freeSourcesToProcess, &this->otherBlocksToProcess})
+        {
+            for (const auto& blockToProcess : *blocksToProcess)
+            {
+                for (const auto& sampleTime : blockToProcess.sampleTimes)
+                {
+                    if (isActive(sampleTime))
                     {
-                        this->ProcessBlock(simulationModel, block, sampleTime, currentTime);
+                        blockToProcess.block->UpdateStates(sampleTime, this->currentTime);
                     }
                 }
-                else if (sampleTime->GetSampleTimeType() == SampleTimeType::continuous)
-                {
-                    auto odeSolver = this->odeSolversForEachContinuousSampleTimeGroup[sampleTime];
-                    odeSolver->DoStep(currentTime, odeSolver->GetNextSuggestedTimeStep());
-                    odeSolver->ComputeMajorOutputs(currentTime);
-                }
-            }
-        }
-        else
-        {
-            spdlog::get("default_pysyslink")->debug("Solving many sample times"); 
-
-            for (const auto& sampleTime : sampleTimesToProcess)
-            {
-                if (sampleTime->GetSampleTimeType() == SampleTimeType::continuous)
-                {
-                    auto odeSolver = this->odeSolversForEachContinuousSampleTimeGroup[sampleTime];
-                    odeSolver->UpdateStatesToNextTimeHits(); // So that the output of each block can be correctly calculated
-                }
-            }           
-            
-            this->ProcessBlocksInSampleTimes(sampleTimesToProcess, true);
-
-            for (const auto& sampleTime : sampleTimesToProcess)
-            {
-                if (sampleTime->GetSampleTimeType() == SampleTimeType::continuous)
-                {
-                    auto odeSolver = this->odeSolversForEachContinuousSampleTimeGroup[sampleTime];
-                    odeSolver->DoStep(currentTime, odeSolver->GetNextSuggestedTimeStep());
-                }
-            }
-
-            this->ProcessBlocksInSampleTimes(sampleTimesToProcess, false);                
-        }
-    }
-
-    void SimulationManager::ProcessBlocksInSampleTimes(const std::vector<std::shared_ptr<SampleTime>> sampleTimes, bool isMinorStep)
-    {
-        for (const auto& block : this->orderedBlocks)
-        {
-            auto sampleTime = block->GetSampleTime();
-            
-            bool processBlock = false;
-            if (sampleTime->GetSampleTimeType() == SampleTimeType::discrete)
-            {
-                processBlock = this->IsBlockInSampleTimes(block, sampleTimes, this->blocksForEachDiscreteSampleTime);
-            }
-            else if (sampleTime->GetSampleTimeType() == SampleTimeType::continuous)
-            {
-                processBlock = this->IsBlockInSampleTimes(block, sampleTimes, this->blocksForEachContinuousSampleTimeGroup);
-            }
-            else if (sampleTime->GetSampleTimeType() == SampleTimeType::multirate)
-            {
-                bool processBlock1 = this->IsBlockInSampleTimes(block, sampleTimes, this->blocksForEachDiscreteSampleTime);
-                bool processBlock2 = this->IsBlockInSampleTimes(block, sampleTimes, this->blocksForEachContinuousSampleTimeGroup);
-                processBlock = processBlock1 || processBlock2;
-            }
-            // Only process if the sample time is in the current list to process
-            if (processBlock)
-            {
-                spdlog::get("default_pysyslink")->debug("Block to process on multiple time hit: {}", block->GetId()); 
-
-                this->ProcessBlock(simulationModel, block, sampleTime, currentTime, isMinorStep);
             }
         }
     }
 
-
-    bool SimulationManager::IsBlockInSampleTimes(const std::shared_ptr<ISimulationBlock>& block, const std::vector<std::shared_ptr<SampleTime>>& sampleTimes, 
-                                            const std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>& blockMap)
+    bool SimulationManager::AdvanceToNextTimeHit()
     {
-        for (const auto& sampleTime : sampleTimes)
+        if (this->isStopRequested || this->currentTime >= this->simulationOptions->stopTime)
         {
-            auto it = blockMap.find(sampleTime);
-            if (it != blockMap.end())
-            {
-                // Use std::find to check if the block exists in the vector
-                if (std::find(it->second.begin(), it->second.end(), block) != it->second.end())
-                {
-                    return true;  // Block found in this sample time
-                }
-            }
+            return false;
         }
-        return false;  // Block not found in any sample time
-    }
 
-    std::tuple<double, std::vector<std::shared_ptr<SampleTime>>> SimulationManager::GetNearestTimeHit(double currentTime)
-    {
-        double nearestTimeHit = std::numeric_limits<double>::quiet_NaN();
-        std::vector<std::shared_ptr<SampleTime>> sampleTimesToProcess = {};
-
-        for (std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>::iterator iter = this->blocksForEachDiscreteSampleTime.begin(); iter != this->blocksForEachDiscreteSampleTime.end(); ++iter)
+        double nextTimeHit = std::numeric_limits<double>::infinity();
+        std::vector<std::shared_ptr<SampleTime>> sampleTimes = {};
+        
+        const bool hasDiscreteTimeHit = this->nextDiscreteTimeHitIndex < this->timeHits.size();
+        if (hasDiscreteTimeHit)
         {
-            int elapsedTimeHits = currentTime / iter->first->GetDiscreteSampleTime();
-            double nextCandidateTimeHit = (elapsedTimeHits + 1) * iter->first->GetDiscreteSampleTime();
-            if (std::isnan(nearestTimeHit))
+            nextTimeHit = this->timeHits[this->nextDiscreteTimeHitIndex];
+            sampleTimes = this->timeHitsToSampleTimes[nextTimeHit];
+        }
+        for (const auto& [sampleTime, odeSolver] : this->odeSolversForEachContinuousSampleTimeGroup)
+        {
+            const double timeHit = std::min(odeSolver->GetNextTimeHit(), this->simulationOptions->stopTime);
+            if (timeHit < nextTimeHit)
             {
-                nearestTimeHit = nextCandidateTimeHit;
-                sampleTimesToProcess = {iter->first};
+                nextTimeHit = timeHit;
+                sampleTimes = {sampleTime};
             }
-            else if (nextCandidateTimeHit < nearestTimeHit)
+            else if (timeHit == nextTimeHit)
             {
-                nearestTimeHit = nextCandidateTimeHit;
-                sampleTimesToProcess = {iter->first};
-            }
-            else if (nextCandidateTimeHit == nearestTimeHit)
-            {
-                sampleTimesToProcess.push_back(iter->first);
+                sampleTimes.push_back(sampleTime);
             }
         }
 
-        for (std::map<std::shared_ptr<SampleTime>, std::shared_ptr<BasicOdeSolver>>::iterator iter = this->odeSolversForEachContinuousSampleTimeGroup.begin(); iter != this->odeSolversForEachContinuousSampleTimeGroup.end(); ++iter)
+        if (sampleTimes.empty())
         {
-            spdlog::get("default_pysyslink")->debug("Looking on continuous sample time...");
-
-            double nextTimeHit_i = iter->second->GetNextTimeHit();
-            if (nextTimeHit_i > this->simulationOptions->stopTime) {
-                spdlog::get("default_pysyslink")->debug("Continuous sample time hit is after simulation stop time, last step.");
-                nextTimeHit_i = this->simulationOptions->stopTime;
-            }
-            
-            if (std::isnan(nearestTimeHit))
-            {
-                nearestTimeHit = nextTimeHit_i;
-                sampleTimesToProcess = {iter->first};
-            }
-            else if (nextTimeHit_i < nearestTimeHit)
-            {
-                nearestTimeHit = nextTimeHit_i;
-                sampleTimesToProcess = {iter->first};
-            }
-            else if (nextTimeHit_i == nearestTimeHit)
-            {
-                spdlog::get("default_pysyslink")->debug("New continuous sample time hit at the same moment!");
-                sampleTimesToProcess.push_back(iter->first);
-            }
+            return false;
         }
-
-        return {nearestTimeHit, sampleTimesToProcess};
-    }
-
-    std::tuple<double, int, std::vector<std::shared_ptr<SampleTime>>> SimulationManager::GetNearestTimeHit(int nextDiscreteTimeHitToProcessIndex)
-    {
-        double nearestTimeHit = std::numeric_limits<double>::quiet_NaN();
-        std::vector<std::shared_ptr<SampleTime>> sampleTimesToProcess = {};
-
-        spdlog::get("default_pysyslink")->debug("Time hits size: {}", this->timeHits.size());
-        if (this->timeHits.size() != 0)
+        if (hasDiscreteTimeHit && nextTimeHit == this->timeHits[this->nextDiscreteTimeHitIndex])
         {
-            nearestTimeHit = this->timeHits[nextDiscreteTimeHitToProcessIndex];
-            sampleTimesToProcess = this->timeHitsToSampleTimes[this->timeHits[nextDiscreteTimeHitToProcessIndex]];
+            this->nextDiscreteTimeHitIndex += 1;
         }
-
-        for (std::map<std::shared_ptr<SampleTime>, std::shared_ptr<BasicOdeSolver>>::iterator iter = this->odeSolversForEachContinuousSampleTimeGroup.begin(); iter != this->odeSolversForEachContinuousSampleTimeGroup.end(); ++iter)
-        {
-            spdlog::get("default_pysyslink")->debug("Looking on continuous sample time...");
-
-            double nextTimeHit_i = iter->second->GetNextTimeHit();
-            
-            if (std::isnan(nearestTimeHit))
-            {
-                nearestTimeHit = nextTimeHit_i;
-                sampleTimesToProcess = {iter->first};
-            }
-            else if (nextTimeHit_i < nearestTimeHit)
-            {
-                nearestTimeHit = nextTimeHit_i;
-                sampleTimesToProcess = {iter->first};
-            }
-            else if (nextTimeHit_i == nearestTimeHit)
-            {
-                spdlog::get("default_pysyslink")->debug("New continuous sample time hit at the same moment!");
-                sampleTimesToProcess.push_back(iter->first);
-            }
-        }
-
-        if (this->timeHits.size() != 0)
-        {
-            if (nearestTimeHit == this->timeHits[nextDiscreteTimeHitToProcessIndex])
-            {
-                nextDiscreteTimeHitToProcessIndex += 1;
-                if (nextDiscreteTimeHitToProcessIndex > this->timeHits.size())
-                {
-                    spdlog::get("default_pysyslink")->debug("Too much index to look for");
-                    return {0.0, -1, sampleTimesToProcess};
-                }
-            }
-        }
-
-        return {nearestTimeHit, nextDiscreteTimeHitToProcessIndex, sampleTimesToProcess};
+        this->currentTime = nextTimeHit;
+        this->nextSampleTimesToProcess = sampleTimes;
+        return true;
     }
 
     void SimulationManager::ProcessBlock(std::shared_ptr<SimulationModel> simulationModel, std::shared_ptr<ISimulationBlock> block, std::shared_ptr<SampleTime> sampleTime, double currentTime, bool isMinorStep)
     {
         spdlog::get("default_pysyslink")->debug("Processing block: {} at time {}", block->GetId(), currentTime);
         block->ComputeOutputsOfBlock(sampleTime, currentTime, isMinorStep);
-        for (int i = 0; i < block->GetOutputPorts().size(); i++)
-        {
-            for (auto& connectedPort : simulationModel->GetConnectedPorts(block, i))
-            {
-                block->GetOutputPorts()[i]->TryCopyValueToPort(*connectedPort);
-            }
-        }
+        simulationModel->PropagateOutputs(block);
     }
 }

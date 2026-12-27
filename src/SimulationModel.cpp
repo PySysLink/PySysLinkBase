@@ -1,7 +1,10 @@
 #include "SimulationModel.h"
 #include <stdexcept>
-#include <unordered_set>
+#include <algorithm>
+#include <functional>
 #include <numeric>
+#include <queue>
+#include <sstream>
 #include "spdlog/spdlog.h"
 
 namespace PySysLinkBase
@@ -41,167 +44,122 @@ namespace PySysLinkBase
         return std::pair<std::vector<std::shared_ptr<ISimulationBlock>>, std::vector<int>>(connectedBlocks, connectedPortIndexes);
     }
 
-    const std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> SimulationModel::GetDirectBlockChains() 
+    void SimulationModel::PropagateOutputs(const std::shared_ptr<ISimulationBlock>& block)
     {
-        std::vector<std::shared_ptr<ISimulationBlock>> freeSourceBlocks = this->GetFreeSourceBlocks();
-
-        spdlog::get("default_pysyslink")->debug("Free source blocks found:");
-
-        std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> directBlockChains = {};
-
-        for (int i = 0; i < freeSourceBlocks.size(); i++)
+        auto it = this->connectedPorts.find(block.get());
+        if (it == this->connectedPorts.end())
         {
-            spdlog::get("default_pysyslink")->debug("Processing free source block: {}", freeSourceBlocks[i]->GetId());
-            std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> directBlockChains_i = this->GetDirectBlockChainsOfSourceBlock(freeSourceBlocks[i]);
-            directBlockChains.insert(directBlockChains.end(), directBlockChains_i.begin(), directBlockChains_i.end());
-        }
-        return directBlockChains;
-    }
-
-    const std::vector<std::shared_ptr<ISimulationBlock>> SimulationModel::GetFreeSourceBlocks()
-    {
-        std::vector<std::shared_ptr<ISimulationBlock>> freeSourceBlocks = {};
-        for (int i = 0; i < this->simulationBlocks.size(); i++)
-        {
-            if (this->simulationBlocks[i]->IsBlockFreeSource())
+            std::vector<std::vector<std::shared_ptr<InputPort>>> portsOfBlock;
+            for (std::size_t i = 0; i < block->GetOutputPorts().size(); i++)
             {
-                freeSourceBlocks.push_back(this->simulationBlocks[i]);
+                portsOfBlock.push_back(this->GetConnectedPorts(block, i));
             }
-        }
-        return freeSourceBlocks;
-    }
-
-    std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> SimulationModel::GetDirectBlockChainsOfSourceBlock(std::shared_ptr<ISimulationBlock> freeSourceBlock) {
-
-        // Initialize the result chains and start the recursion
-        std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> resultChains = {};
-
-        spdlog::get("default_pysyslink")->debug("Starting to find chains for free source block: {}", freeSourceBlock->GetId());
-        this->FindChains(freeSourceBlock, {}, resultChains);
-
-        spdlog::get("default_pysyslink")->debug("Working with block: {}", freeSourceBlock->GetId());
-        for (const auto& blockChain: resultChains)
-        {
-            spdlog::get("default_pysyslink")->debug("Chain start:");
-            for (const auto& block: blockChain)
-            {
-                spdlog::get("default_pysyslink")->debug(block->GetId());
-            }
+            it = this->connectedPorts.emplace(block.get(), std::move(portsOfBlock)).first;
         }
 
-        return resultChains;
-    }
-
-    void SimulationModel::FindChains(std::shared_ptr<ISimulationBlock> currentBlock, std::vector<std::shared_ptr<ISimulationBlock>> currentChain, std::vector<std::vector<std::shared_ptr<ISimulationBlock>>>& resultChains)
-    {
-        spdlog::get("default_pysyslink")->debug("Finding chains, current block: {}", currentBlock->GetId());
-        // Add the current block to the chain
-        currentChain.push_back(currentBlock);
-
-        std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> outputPorts = currentBlock->GetOutputPorts();
-        if (outputPorts.empty()) 
+        const auto outputPorts = block->GetOutputPorts();
+        for (std::size_t i = 0; i < it->second.size(); i++)
         {
-            // End the chain if the block has no outputs
-            spdlog::get("default_pysyslink")->debug("Empty end reached");
-            resultChains.push_back(currentChain);
-            return;
-        }
-
-        // Iterate over all output ports
-        for (int i = 0; i < outputPorts.size(); i++) 
-        {
-            // Get the input ports connected to this output
-            const std::pair<std::vector<std::shared_ptr<ISimulationBlock>>, std::vector<int>> connectedBlocksInfoPair = this->GetConnectedBlocks(currentBlock, i);
-            const std::vector<std::shared_ptr<ISimulationBlock>> connectedBlocks = connectedBlocksInfoPair.first;
-            const std::vector<int> connectedPortIndexes = connectedBlocksInfoPair.second;
-            if (connectedBlocks.empty()) 
+            for (const auto& connectedPort : it->second[i])
             {
-                // End the chain if the output port has no connections
-                spdlog::get("default_pysyslink")->debug("No connection found, chain end");
-
-                resultChains.push_back(currentChain);
-                continue;
-            }
-
-            spdlog::get("default_pysyslink")->debug("{} connected blocks found for output port index {} of block {}", connectedBlocks.size(), i, currentBlock->GetId());
-
-            // For each connected input port
-            for (int j = 0; j < connectedBlocks.size(); j++) 
-            {
-                if (connectedBlocks[j]->IsInputDirectBlockChainEnd(connectedPortIndexes[j])) 
-                {
-                    // End the chain if the connected input port stops direct feedthrough
-                    currentChain.push_back(connectedBlocks[j]);
-                    resultChains.push_back(currentChain);
-                    spdlog::get("default_pysyslink")->debug("Direct block chain end reached");
-                    continue;
-                }
-
-                // Otherwise, continue the chain with the owner block of the connected input port
-                this->FindChains(connectedBlocks[j], currentChain, resultChains);
+                outputPorts[i]->TryCopyValueToPort(*connectedPort);
             }
         }
     }
 
-    const std::vector<std::shared_ptr<ISimulationBlock>> SimulationModel::OrderBlockChainsOntoFreeOrder(const std::vector<std::vector<std::shared_ptr<ISimulationBlock>>> directBlockChains)
+    const std::vector<std::shared_ptr<ISimulationBlock>> SimulationModel::GetOrderedBlocks() const
     {
-        std::vector<std::shared_ptr<ISimulationBlock>> orderedBlocks;
-        std::unordered_set<std::shared_ptr<ISimulationBlock>> processedBlocks;
+        const std::size_t blockNumber = this->simulationBlocks.size();
+        std::unordered_map<const ISimulationBlock*, std::size_t> indexes;
+        for (std::size_t i = 0; i < blockNumber; i++)
+        {
+            indexes[this->simulationBlocks[i].get()] = i;
+        }
 
-        // A lambda to check if all feedthrough inputs of a block are processed
-        auto areInputsResolved = [&](const std::shared_ptr<ISimulationBlock>& block) -> bool {
-            for (int i = 0; i < block->GetInputPorts().size(); i++) {
-                if (block->GetInputPorts()[i]->HasDirectFeedthrough()) {
-                    auto originBlock = GetOriginBlock(block, i);
-                    if (originBlock && processedBlocks.find(originBlock) == processedBlocks.end()) {
-                        // If the origin block isn't processed, inputs are not resolved
-                        return false;
-                    }
-                }
+        std::vector<std::vector<std::size_t>> origins(blockNumber);
+        std::vector<std::vector<std::size_t>> sinks(blockNumber);
+        for (const auto& link : this->portLinks)
+        {
+            const auto sinkPorts = link->sinkBlock->GetInputPorts();
+            if (link->sinkBlockPortIndex < 0 || link->sinkBlockPortIndex >= sinkPorts.size())
+            {
+                throw std::out_of_range("Block " + link->sinkBlock->GetName() + " (" + link->sinkBlock->GetId() + ") has no input port " + std::to_string(link->sinkBlockPortIndex) + ".");
             }
-            return true;
+
+            // Blocks without outputs only read their inputs, so they need the current ones
+            if (link->sinkBlock->GetOutputPorts().empty() || sinkPorts[link->sinkBlockPortIndex]->HasDirectFeedthrough())
+            {
+                const std::size_t origin = indexes.at(link->originBlock.get());
+                const std::size_t sink = indexes.at(link->sinkBlock.get());
+                origins[sink].push_back(origin);
+                sinks[origin].push_back(sink);
+            }
+        }
+
+        std::vector<std::size_t> pendingOrigins(blockNumber);
+        using Candidate = std::pair<bool, std::size_t>; // Free sources go first, then the order of the model
+        std::priority_queue<Candidate, std::vector<Candidate>, std::greater<Candidate>> readyBlocks;
+        auto addReadyBlock = [&](std::size_t i) {
+            readyBlocks.push({!this->simulationBlocks[i]->IsBlockFreeSource(), i});
         };
+        for (std::size_t i = 0; i < blockNumber; i++)
+        {
+            pendingOrigins[i] = origins[i].size();
+            if (pendingOrigins[i] == 0)
+            {
+                addReadyBlock(i);
+            }
+        }
 
-        // Create a vector of iterators to track progress in each chain
-        std::vector<int> chainPositions(directBlockChains.size(), 0);
-
-        // Continue until all chains are exhausted
-        bool progressMade = true;
-        while (progressMade) {
-            progressMade = false;
-
-            for (int i = 0; i < directBlockChains.size(); ++i) {
-                auto& chain = directBlockChains[i];
-                int& position = chainPositions[i];
-
-                // Process blocks in this chain as far as possible
-                while (position < chain.size()) {
-                    auto& block = chain[position];
-                    if (processedBlocks.find(block) != processedBlocks.end())
-                    {
-                        ++position;
-                    }
-                    else if (areInputsResolved(block)) {
-                        // Add the block to the ordered list and mark it as processed
-                        orderedBlocks.push_back(block);
-                        processedBlocks.insert(block);
-                        ++position; // Move to the next block in the chain
-                        progressMade = true;
-                    } else {
-                        // If inputs aren't resolved, stop processing this chain for now
-                        break;
-                    }
+        std::vector<std::shared_ptr<ISimulationBlock>> orderedBlocks;
+        std::vector<bool> isOrdered(blockNumber, false);
+        while (!readyBlocks.empty())
+        {
+            const std::size_t i = readyBlocks.top().second;
+            readyBlocks.pop();
+            orderedBlocks.push_back(this->simulationBlocks[i]);
+            isOrdered[i] = true;
+            for (const std::size_t sink : sinks[i])
+            {
+                if (--pendingOrigins[sink] == 0)
+                {
+                    addReadyBlock(sink);
                 }
             }
         }
 
-        spdlog::get("default_pysyslink")->debug("Final chain start:");
-        for (const auto& block: orderedBlocks)
+        if (orderedBlocks.size() != blockNumber)
         {
-            spdlog::get("default_pysyslink")->debug(block->GetId());
+            throw std::runtime_error(this->DescribeAlgebraicLoop(origins, isOrdered));
+        }
+        return orderedBlocks;
+    }
+
+    std::string SimulationModel::DescribeAlgebraicLoop(const std::vector<std::vector<std::size_t>>& origins, const std::vector<bool>& isOrdered) const
+    {
+        // Every block that could not be ordered has at least one origin that could not either, so going back from any
+        // of them ends in a loop
+        std::size_t current = std::find(isOrdered.begin(), isOrdered.end(), false) - isOrdered.begin();
+        std::vector<std::size_t> path;
+        auto loopStart = path.end();
+        while ((loopStart = std::find(path.begin(), path.end(), current)) == path.end())
+        {
+            path.push_back(current);
+            current = *std::find_if(origins[current].begin(), origins[current].end(), [&](std::size_t origin) { return !isOrdered[origin]; });
         }
 
-        return orderedBlocks;
+        std::vector<std::size_t> loop(loopStart, path.end());
+        std::reverse(loop.begin(), loop.end());
+        loop.push_back(loop.front());
+
+        std::string description;
+        for (const std::size_t i : loop)
+        {
+            const auto& block = this->simulationBlocks[i];
+            description += (description.empty() ? "" : " -> ") + block->GetName() + " (" + block->GetId() + ")";
+        }
+        return "Algebraic loop found: " + description + ". The output of each of these blocks depends directly on the previous one. "
+               "Add a block that breaks the loop, such as a delay or an integrator.";
     }
 
     const std::shared_ptr<ISimulationBlock> SimulationModel::GetOriginBlock(const std::shared_ptr<ISimulationBlock> sinkBlock, int sinkBlockPortIndex) const 

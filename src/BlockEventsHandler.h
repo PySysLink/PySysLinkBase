@@ -6,6 +6,7 @@
 #include "IBlockEventsHandler.h"
 #include <memory>
 #include <functional>
+#include <vector>
 
 namespace PySysLinkBase
 {
@@ -13,6 +14,7 @@ namespace PySysLinkBase
     {
         private:
         std::vector<std::function<void (std::shared_ptr<ValueUpdateBlockEvent>)>> valueUpdateBlockEventCallbacks;
+        std::vector<std::function<void (std::shared_ptr<StopSimulationBlockEvent>)>> stopSimulationBlockEventCallbacks;
 
         public:
 
@@ -21,6 +23,7 @@ namespace PySysLinkBase
         void BlockEventCallback(const std::shared_ptr<BlockEvent> blockEvent) const;
 
         void RegisterValueUpdateBlockEventCallback(std::function<void (std::shared_ptr<ValueUpdateBlockEvent>)> callback);
+        void RegisterStopSimulationBlockEventCallback(std::function<void (std::shared_ptr<StopSimulationBlockEvent>)> callback) override;
     };
 } // namespace PySysLinkBase
 

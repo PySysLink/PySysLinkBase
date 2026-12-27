@@ -28,6 +28,13 @@ namespace PySysLinkBase
         bool saveToFileContinuously = false;
 
         bool saveToVectors = true;
+
+        // For the continuous blocks connected directly to discrete ones, without a rate conversion block in between.
+        // When true, the solver stops at the time hits of the discrete block, as with a conversion block.
+        bool automaticRateTransitions = true;
+        // Only used when automaticRateTransitions is false. When this is also false, the simulation runs without the
+        // solver knowing about those time hits, so the result depends on the steps that it takes.
+        bool failOnMixedRateTransition = true;
     };
 } // namespace PySysLinkBase
 

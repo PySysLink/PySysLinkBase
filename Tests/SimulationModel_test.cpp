@@ -5,6 +5,7 @@
 #include <PySysLinkBase/IBlockFactory.h>
 #include <PySysLinkBase/BlockEventsHandler.h>
 #include <PySysLinkBase/SpdlogManager.h>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -43,18 +44,37 @@ TEST_F(ModelParserTestFixture, GetOriginBlockTest) {
     EXPECT_EQ(originBlock->GetId(), "dummy1") << "The origin block for dummy2's input port 0 should be dummy1.";
 }
 
-// Test that GetDirectBlockChains returns at least one chain.
-TEST_F(ModelParserTestFixture, GetDirectBlockChainsTest) {
-    auto chains = simulationModel->GetDirectBlockChains();
-    EXPECT_FALSE(chains.empty()) << "There should be at least one direct block chain.";
+TEST_F(ModelParserTestFixture, OrderedBlocksHaveEveryBlockAfterItsOrigins) {
+    auto orderedBlocks = simulationModel->GetOrderedBlocks();
+    ASSERT_EQ(orderedBlocks.size(), simulationModel->simulationBlocks.size());
+    auto position = [&](const std::shared_ptr<PySysLinkBase::ISimulationBlock>& block) {
+        return std::find(orderedBlocks.begin(), orderedBlocks.end(), block) - orderedBlocks.begin();
+    };
+    for (const auto& link : simulationModel->portLinks) {
+        EXPECT_LT(position(link->originBlock), position(link->sinkBlock));
+    }
 }
 
-// Test that OrderBlockChainsOntoFreeOrder returns the expected number of blocks in the ordered chain.
-TEST_F(ModelParserTestFixture, OrderBlockChainsOntoFreeOrderTest) {
-    auto chains = simulationModel->GetDirectBlockChains();
-    auto orderedBlocks = simulationModel->OrderBlockChainsOntoFreeOrder(chains);
-    EXPECT_EQ(orderedBlocks.size(), simulationModel->simulationBlocks.size())
-        << "Ordered blocks should match the number of simulation blocks.";
+TEST_F(ModelParserTestFixture, AlgebraicLoopIsReported) {
+    std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>> blocks;
+    for (const std::string id : {"loop1", "loop2"}) {
+        const std::vector<std::string> types = {"FullySupportedSignalValue.double"};
+        blocks.push_back(std::make_shared<DummySimulationBlock>(std::map<std::string, PySysLinkBase::ConfigurationValue>{
+            {"Id", id}, {"Name", id}, {"InputPortNumber", 1}, {"OutputPortNumber", 1}, {"InputPortTypes", types}, {"OutputPortTypes", types}
+        }, simulationModel->blockEventsHandler));
+    }
+    std::vector<std::shared_ptr<PySysLinkBase::PortLink>> links = {
+        std::make_shared<PySysLinkBase::PortLink>(blocks[0], blocks[1], 0, 0),
+        std::make_shared<PySysLinkBase::PortLink>(blocks[1], blocks[0], 0, 0)};
+    PySysLinkBase::SimulationModel model(blocks, links, simulationModel->blockEventsHandler);
+    try {
+        model.GetOrderedBlocks();
+        FAIL() << "The algebraic loop was not found.";
+    }
+    catch (const std::runtime_error& error) {
+        EXPECT_NE(std::string(error.what()).find("loop1"), std::string::npos) << error.what();
+        EXPECT_NE(std::string(error.what()).find("loop2"), std::string::npos) << error.what();
+    }
 }
 
 // Test that PropagateSampleTimes sets a non-null sample time for each block.

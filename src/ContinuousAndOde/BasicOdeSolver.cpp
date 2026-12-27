@@ -1,5 +1,6 @@
 #include "BasicOdeSolver.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
@@ -9,9 +10,9 @@ namespace PySysLinkBase
     BasicOdeSolver::BasicOdeSolver(std::shared_ptr<IOdeStepSolver> odeStepSolver, std::shared_ptr<SimulationModel> simulationModel, 
                                     std::vector<std::shared_ptr<ISimulationBlock>> simulationBlocks, std::shared_ptr<SampleTime> sampleTime, 
                                     std::shared_ptr<SimulationOptions> simulationOptions,
-                                    double firstTimeStep, bool activateEvents, double eventTolerance) 
+                                    double firstTimeStep, bool activateEvents, double eventTolerance, double maximumTimeStep) 
                                     : odeStepSolver(odeStepSolver), simulationModel(simulationModel), simulationBlocks(simulationBlocks), sampleTime(sampleTime), firstTimeStep(firstTimeStep),
-                                    activateEvents(activateEvents), eventTolerance(eventTolerance)
+                                    activateEvents(activateEvents), eventTolerance(eventTolerance), maximumTimeStep(maximumTimeStep)
     {
         this->continuousStatesInEachBlock = {};
         this->totalStates = 0;
@@ -43,12 +44,40 @@ namespace PySysLinkBase
             this->knownTimeHits.push_back(simulationOptions->stopTime);
         }
 
-        std::sort(std::begin(this->knownTimeHits), std::end(this->knownTimeHits));
-        this->knownTimeHits.erase(
-            std::unique(std::begin(this->knownTimeHits), std::end(this->knownTimeHits)),
-            std::end(this->knownTimeHits));
+        this->startTime = simulationOptions->startTime;
+        this->SortKnownTimeHits();
 
         this->nextTimeHitStates = {};
+    }
+
+    void BasicOdeSolver::SortKnownTimeHits()
+    {
+        std::sort(this->knownTimeHits.begin(), this->knownTimeHits.end());
+        this->knownTimeHits.erase(std::unique(this->knownTimeHits.begin(), this->knownTimeHits.end(), AreTimesEqual), this->knownTimeHits.end());
+        this->currentKnownTimeHit = std::lower_bound(this->knownTimeHits.begin(), this->knownTimeHits.end(), this->startTime) - this->knownTimeHits.begin();
+    }
+
+    void BasicOdeSolver::AddKnownTimeHits(const std::vector<double>& timeHits)
+    {
+        this->knownTimeHits.insert(this->knownTimeHits.end(), timeHits.begin(), timeHits.end());
+        this->SortKnownTimeHits();
+    }
+
+    void BasicOdeSolver::AlignKnownTimeHits(const std::vector<double>& sortedTimeHits)
+    {
+        for (double& knownTimeHit : this->knownTimeHits)
+        {
+            auto next = std::lower_bound(sortedTimeHits.begin(), sortedTimeHits.end(), knownTimeHit);
+            if (next != sortedTimeHits.end() && AreTimesEqual(*next, knownTimeHit))
+            {
+                knownTimeHit = *next;
+            }
+            else if (next != sortedTimeHits.begin() && AreTimesEqual(*std::prev(next), knownTimeHit))
+            {
+                knownTimeHit = *std::prev(next);
+            }
+        }
+        this->SortKnownTimeHits();
     }
 
     void BasicOdeSolver::ComputeMinorOutputs(std::shared_ptr<SampleTime> sampleTime, double currentTime)
@@ -56,14 +85,6 @@ namespace PySysLinkBase
         for (auto& block : this->simulationBlocks)
         {
             this->ComputeBlockOutputs(block, sampleTime, currentTime, true);
-        }
-    }
-
-    void BasicOdeSolver::ComputeMajorOutputs(double currentTime)
-    {
-        for (auto& block : this->simulationBlocks)
-        {
-            this->ComputeBlockOutputs(block, this->sampleTime, currentTime, false);
         }
     }
 
@@ -130,17 +151,10 @@ namespace PySysLinkBase
         for (int i = 0; i < this->totalStates; i++)
         {
             std::vector<double> states = originalStates;
-            double insertedPerturbation;
-            if (states[i] == 0.0)
-            {
-                insertedPerturbation = 1e-6;
-                states[i] = insertedPerturbation;
-            }
-            else
-            {
-                insertedPerturbation = states[i] * 0.01;
-                states[i] += insertedPerturbation;
-            }
+            // Small, so that a nonlinear system is a line in between and the corners of the blocks are not crossed, but far
+            // above the rounding of the derivatives
+            const double insertedPerturbation = std::max(1e-7 * std::abs(states[i]), 1e-9);
+            states[i] += insertedPerturbation;
 
             this->SetStates(states);
             this->ComputeMinorOutputs(sampleTime, currentTime);
@@ -228,13 +242,7 @@ namespace PySysLinkBase
     void BasicOdeSolver::ComputeBlockOutputs(std::shared_ptr<ISimulationBlock> block, std::shared_ptr<SampleTime> sampleTime, double currentTime, bool isMinorStep)
     {
         block->ComputeOutputsOfBlock(sampleTime, currentTime, isMinorStep);
-        for (int i = 0; i < block->GetOutputPorts().size(); i++)
-        {
-            for (auto& connectedPort : simulationModel->GetConnectedPorts(block, i))
-            {
-                block->GetOutputPorts()[i]->TryCopyValueToPort(*connectedPort);
-            }
-        }
+        this->simulationModel->PropagateOutputs(block);
     }
 
     std::vector<double> BasicOdeSolver::SystemModel(std::vector<double> states, double time)
@@ -246,6 +254,8 @@ namespace PySysLinkBase
     
     std::vector<std::vector<double>> BasicOdeSolver::SystemModelJacobian(std::vector<double> states, double time)
     {
+        this->SetStates(states);
+        this->ComputeMinorOutputs(this->sampleTime, time);
         return this->GetJacobian(this->sampleTime, time);
     }
 
@@ -261,6 +271,12 @@ namespace PySysLinkBase
                                             std::function<std::vector<std::vector<double>>(std::vector<double>, double)> systemJacobianLambda,
                                             std::vector<double> states_0, double currentTime, double timeStep)
     {
+        if (this->totalStates == 0)
+        {
+            // Nothing to integrate, so there is no error to limit the step. It grows as fast as with the other solvers.
+            return {true, {}, 5 * timeStep};
+        }
+
         std::tuple<bool, std::vector<double>, double> result;
         if (this->odeStepSolver->IsJacobianNeeded())
         {
@@ -286,7 +302,8 @@ namespace PySysLinkBase
             return this->SystemModelJacobian(states, time);
         };
 
-        this->UpdateStatesToNextTimeHits();
+        timeStep = std::min(timeStep, this->maximumTimeStep);
+        const double requestedTimeStep = timeStep;
 
         spdlog::get("default_pysyslink")->debug("Requested step size in time {}: {}", currentTime, timeStep);
 
@@ -399,8 +416,17 @@ namespace PySysLinkBase
         this->nextTimeHitStates = std::get<1>(result);
         spdlog::get("default_pysyslink")->debug("Applied step size in time {}: {}", currentTime, appliedTimeStep);
 
+        if (appliedTimeStep == timeStep && timeStep < requestedTimeStep)
+        {
+            // The step was shortened by a known time hit, so the next one can be as long as the requested one
+            newSuggestedTimeStep = std::max(newSuggestedTimeStep, requestedTimeStep);
+        }
         this->nextSuggestedTimeStep = newSuggestedTimeStep;
         this->nextUnknownTimeHit = currentTime + appliedTimeStep;
+        if (this->currentKnownTimeHit < this->knownTimeHits.size() && AreTimesEqual(this->nextUnknownTimeHit, this->knownTimeHits[this->currentKnownTimeHit]))
+        {
+            this->nextUnknownTimeHit = this->knownTimeHits[this->currentKnownTimeHit];
+        }
     }
 
     double BasicOdeSolver::GetNextTimeHit() const

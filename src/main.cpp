@@ -39,6 +39,9 @@ struct SimulationOptionsYaml {
 
     bool saveToJson = false;
     std::string outputJsonFile;
+
+    bool automaticRateTransitions = true;
+    bool failOnMixedRateTransition = true;
 };
 
 struct YamlError : std::runtime_error {
@@ -123,6 +126,12 @@ struct convert<SimulationOptionsYaml> {
 
         rhs.outputJsonFile =
             get_optional<std::string>(node, "OutputJsonFile", "");
+
+        rhs.automaticRateTransitions =
+            get_optional<bool>(node, "AutomaticRateTransitions", true);
+
+        rhs.failOnMixedRateTransition =
+            get_optional<bool>(node, "FailOnMixedRateTransition", true);
             
         const auto logsNode =
             get_required<YAML::Node>(node, "BlockIdsInputOrOutputAndIndexesToLog", path);
@@ -214,7 +223,7 @@ struct convert<SimulationOptionsYaml> {
 
 }
 
-int main(int argc, char* argv[]) {
+int runMain(int argc, char* argv[]) {
     argparse::ArgumentParser program("PySysLinkBase");
 
     program.add_argument("model_yaml")
@@ -293,8 +302,7 @@ int main(int argc, char* argv[]) {
         blockEventsHandler
     );
     
-    std::vector<std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>>> blockChains = model->GetDirectBlockChains();
-    std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>> orderedBlocks = model->OrderBlockChainsOntoFreeOrder(blockChains);
+    model->GetOrderedBlocks(); // Reports the algebraic loops, which would also make the sample times impossible to solve
     model->PropagateSampleTimes();
 
     
@@ -312,6 +320,8 @@ int main(int argc, char* argv[]) {
     simOpts->hdf5FileName = cfg.hdf5FileName;
     simOpts->saveToFileContinuously = cfg.saveToFileContinuously;
     simOpts->saveToVectors = cfg.saveToVectors;
+    simOpts->automaticRateTransitions = cfg.automaticRateTransitions;
+    simOpts->failOnMixedRateTransition = cfg.failOnMixedRateTransition;
     
 
     PySysLinkBase::SimulationManager mgr(model, simOpts);
@@ -324,4 +334,14 @@ int main(int argc, char* argv[]) {
     }
 
     return 0;
+}
+
+int main(int argc, char* argv[]) {
+    try {
+        return runMain(argc, argv);
+    }
+    catch (const std::exception &e) {
+        std::cerr << "Error: " << e.what() << std::endl;
+        return 1;
+    }
 }
