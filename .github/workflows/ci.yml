@@ -39,6 +39,7 @@ jobs:
         run: |
           cmake -S . -B build \
             -G Ninja \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_BUILD_TYPE=Release
 
       # Build the project using make
@@ -50,7 +51,7 @@ jobs:
         run: |
           cmake -S . -B build_tests \
             -G Ninja \
-            -DENABLE_TESTS=ON \
+            -DBUILD_EXAMPLES=ON \
             -DCMAKE_BUILD_TYPE=Release
 
       - name: Build tests

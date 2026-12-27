@@ -1,6 +1,9 @@
 #ifndef SRC_SIMULATION_OUTPUT
 #define SRC_SIMULATION_OUTPUT
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include <memory>
 #include <map>
@@ -15,7 +18,6 @@
 #include <fstream>
 #include <typeinfo>  
 #include <typeindex> 
-#include <highfive/H5DataSet.hpp>
 
 #include "PortsAndSignalValues/UnknownTypeSignalValue.h"
 #include "FullySupportedSignalValue.h"
@@ -53,6 +55,24 @@ namespace PySysLinkBase
         out << value;
     }
 
+    // With the digits needed to read the same value, and the non finite values as the json module of Python writes them
+    template<>
+    inline void WriteJsonValue<double>(std::ostream& out, const double& value)
+    {
+        if (!std::isfinite(value))
+        {
+            out << (std::isnan(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity");
+            return;
+        }
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.15g", value);
+        if (std::strtod(text, nullptr) != value)
+        {
+            std::snprintf(text, sizeof(text), "%.17g", value);
+        }
+        out << text;
+    }
+
     template<>
     inline void WriteJsonValue<bool>(std::ostream& out, const bool& value)
     {
@@ -71,8 +91,10 @@ namespace PySysLinkBase
                                                     const std::complex<double>& value)
     {
         out << "{";
-        out << "\"real\":" << value.real() << ",";
-        out << "\"imag\":" << value.imag();
+        out << "\"real\":";
+        WriteJsonValue(out, value.real());
+        out << ",\"imag\":";
+        WriteJsonValue(out, value.imag());
         out << "}";
     }
 
@@ -208,13 +230,11 @@ namespace PySysLinkBase
         }
     };
 
+    // Samples of a signal to add to the file
     struct WriteTask {
         std::string datasetPath;
-        int currentIndex = 0;
         std::vector<double> times;
-        std::vector<std::shared_ptr<FullySupportedSignalValue>> values;
-
-        WriteTask() : times(1024, 0.0), values(1024, nullptr) {}
+        std::vector<FullySupportedSignalValue> values;
     };
 
     template<typename Task>
@@ -224,10 +244,10 @@ namespace PySysLinkBase
     std::condition_variable cv_;
     bool done_ = false;
     public:
-    void push(Task const& t) {
+    void push(Task t) {
         {
         std::lock_guard<std::mutex> lk(mutex_);
-        queue_.push(t);
+        queue_.push(std::move(t));
         }
         cv_.notify_one();
     }
@@ -257,14 +277,7 @@ namespace PySysLinkBase
         bool saveToVectors;
         bool saveToFileContinuously;
         std::string hdf5FileName;
-        std::shared_ptr<void> hdf5File; // opaque pointer, actual type in .cpp
-        void* dumpOptions; // opaque pointer, actual type in .cpp
-
-        std::unordered_map<std::string, std::size_t> lastFlushedIndex;
         std::unordered_map<std::string, WriteTask> writeTasks;
-
-        std::unordered_map<std::string, HighFive::DataSet> matrixDatasets;
-        std::unordered_map<std::string, std::pair<size_t,size_t>> matrixSizes;
     public:
         SimulationOutput(bool saveToVectors=true, bool saveToFileContinuously=false, std::string hdf5FileName="");
         ~SimulationOutput();

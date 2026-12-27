@@ -4,6 +4,7 @@
 #include "IOdeStepSolver.h"
 #include "ISimulationBlockWithContinuousStates.h"
 #include "../SimulationModel.h"
+#include <functional>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -63,15 +64,13 @@ namespace PySysLinkBase
                             double firstTimeStep = 1e-6, bool activateEvents=true, double eventTolerance=1e-6,
                             double maximumTimeStep = std::numeric_limits<double>::infinity());
 
-            // Makes the solver stop at the time hits of the discrete blocks that share signals with the continuous ones
-            void AddKnownTimeHits(const std::vector<double>& timeHits);
-
-            // The same time computed in two ways can have different rounding. Uses the given ones when they are almost equal.
-            void AlignKnownTimeHits(const std::vector<double>& sortedTimeHits);
+            // The same time computed in two ways can have different rounding. Replaces each known time hit by its aligned value.
+            void AlignKnownTimeHits(const std::function<double(double)>& alignTime);
             
             void UpdateStatesToNextTimeHits();
-            // Solves the step from currentTime, starting with the states and inputs that the blocks have now
-            void DoStep(double currentTime, double timeStep);
+            // Solves the step from currentTime, starting with the states and inputs that the blocks have now. The step does not
+            // pass the next time hit of the discrete blocks that share signals with the continuous ones.
+            void DoStep(double currentTime, double timeStep, double nextDiscreteTimeHit = std::numeric_limits<double>::infinity());
 
             double GetNextTimeHit() const;
             double GetNextSuggestedTimeStep() const;

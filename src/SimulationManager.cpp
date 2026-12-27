@@ -102,8 +102,8 @@ namespace PySysLinkBase
             this->odeSolversForEachContinuousSampleTimeGroup.insert({iter->first, odeSolver});
         }
 
-        this->GetTimeHitsToSampleTimes(simulationOptions, blocksForEachDiscreteSampleTime);
-        this->AddDiscreteTimeHitsToSolvers();
+        this->InitializeDiscreteTimeHits();
+        this->FindConnectedDiscreteSampleTimes();
 
         this->simulationOutput = std::make_shared<SimulationOutput>(simulationOptions->saveToVectors, simulationOptions->saveToFileContinuously, simulationOptions->hdf5FileName);
         this->simulationModel->blockEventsHandler->RegisterValueUpdateBlockEventCallback(std::bind(&SimulationManager::ValueUpdateBlockEventCallback, this, std::placeholders::_1));
@@ -335,25 +335,65 @@ namespace PySysLinkBase
         }
     }
 
-    std::vector<double> SimulationManager::GetTimeHitsOfSamplePeriod(double samplePeriod) const
+    void SimulationManager::InitializeDiscreteTimeHits()
     {
-        const double samples = (this->simulationOptions->stopTime - this->simulationOptions->startTime) / samplePeriod;
-        const std::int64_t lastSample = static_cast<std::int64_t>(std::floor(samples + 1e-9 * std::max(1.0, std::min(samples, 1e5))));
-        std::vector<double> timeHits;
-        for (std::int64_t i = 0; i <= lastSample; i++)
+        const double startTime = this->simulationOptions->startTime;
+        for (const auto& [sampleTime, blocks] : this->blocksForEachDiscreteSampleTime)
         {
-            timeHits.push_back(std::min(this->simulationOptions->startTime + i * samplePeriod, this->simulationOptions->stopTime));
+            const double samplePeriod = sampleTime->GetDiscreteSampleTime();
+            const double samples = (this->simulationOptions->stopTime - startTime) / samplePeriod;
+            // With some tolerance, to not lose the sample of the stop time by rounding
+            const std::int64_t lastSample = static_cast<std::int64_t>(std::floor(samples + 1e-9 * std::max(1.0, std::min(samples, 1e5))));
+            this->discreteTimeHits[sampleTime] = {samplePeriod, lastSample, 0, startTime};
         }
-        return timeHits;
+
+        for (const auto& [sampleTime, odeSolver] : this->odeSolversForEachContinuousSampleTimeGroup)
+        {
+            odeSolver->AlignKnownTimeHits([this](double time) { return this->AlignToDiscreteTimeHits(time); });
+        }
     }
 
-    void SimulationManager::AddDiscreteTimeHitsToSolvers()
+    double SimulationManager::GetTimeHitOfSample(const DiscreteTimeHits& timeHits, std::int64_t sample) const
+    {
+        return std::min(this->simulationOptions->startTime + sample * timeHits.samplePeriod, this->simulationOptions->stopTime);
+    }
+
+    void SimulationManager::SetNextSample(DiscreteTimeHits& timeHits, std::int64_t sample) const
+    {
+        timeHits.nextSample = sample;
+        timeHits.nextTimeHit = sample <= timeHits.lastSample ? this->AlignToDiscreteTimeHits(this->GetTimeHitOfSample(timeHits, sample))
+                                                             : std::numeric_limits<double>::infinity();
+    }
+
+    double SimulationManager::AlignToDiscreteTimeHits(double time) const
+    {
+        if (AreTimesEqual(time, this->simulationOptions->stopTime))
+        {
+            return this->simulationOptions->stopTime; // Exactly, to not have another time hit just after it
+        }
+
+        double alignedTime = std::numeric_limits<double>::infinity();
+        for (const auto& [sampleTime, timeHits] : this->discreteTimeHits)
+        {
+            const double nearestSample = std::round((time - this->simulationOptions->startTime) / timeHits.samplePeriod);
+            if (nearestSample >= 0 && nearestSample <= timeHits.lastSample)
+            {
+                const double timeHit = this->GetTimeHitOfSample(timeHits, static_cast<std::int64_t>(nearestSample));
+                if (AreTimesEqual(timeHit, time))
+                {
+                    alignedTime = std::min(alignedTime, timeHit);
+                }
+            }
+        }
+        return std::isfinite(alignedTime) ? alignedTime : time;
+    }
+
+    void SimulationManager::FindConnectedDiscreteSampleTimes()
     {
         auto isMixed = [](const std::shared_ptr<SampleTime>& continuous, const std::shared_ptr<SampleTime>& discrete) {
             return continuous && discrete && continuous->GetSampleTimeType() == SampleTimeType::continuous && discrete->GetSampleTimeType() == SampleTimeType::discrete;
         };
 
-        std::set<std::pair<std::shared_ptr<SampleTime>, std::shared_ptr<SampleTime>>> connectedSampleTimes; // continuous, discrete
         std::unordered_map<const ISimulationBlock*, const BlockToProcess*> blocksToProcess;
         for (const auto* blocks : {&this->freeSourcesToProcess, &this->otherBlocksToProcess})
         {
@@ -368,7 +408,7 @@ namespace PySysLinkBase
                     {
                         if (isMixed(continuous, discrete))
                         {
-                            connectedSampleTimes.insert({continuous, discrete});
+                            this->connectedDiscreteSampleTimes[continuous].insert(discrete);
                         }
                     }
                 }
@@ -390,18 +430,23 @@ namespace PySysLinkBase
             this->ReportMixedRateLink(*link, isOriginContinuous, discrete->GetDiscreteSampleTime());
             if (this->simulationOptions->automaticRateTransitions)
             {
-                connectedSampleTimes.insert({continuous, discrete});
+                this->connectedDiscreteSampleTimes[continuous].insert(discrete);
             }
         }
+    }
 
-        for (const auto& [continuous, discrete] : connectedSampleTimes)
+    double SimulationManager::GetNextConnectedDiscreteTimeHit(const std::shared_ptr<SampleTime>& continuousSampleTime) const
+    {
+        double nextTimeHit = std::numeric_limits<double>::infinity();
+        const auto discreteSampleTimes = this->connectedDiscreteSampleTimes.find(continuousSampleTime);
+        if (discreteSampleTimes != this->connectedDiscreteSampleTimes.end())
         {
-            this->odeSolversForEachContinuousSampleTimeGroup[continuous]->AddKnownTimeHits(this->GetTimeHitsOfSamplePeriod(discrete->GetDiscreteSampleTime()));
+            for (const auto& discrete : discreteSampleTimes->second)
+            {
+                nextTimeHit = std::min(nextTimeHit, this->discreteTimeHits.at(discrete).nextTimeHit);
+            }
         }
-        for (const auto& [continuous, odeSolver] : this->odeSolversForEachContinuousSampleTimeGroup)
-        {
-            odeSolver->AlignKnownTimeHits(this->timeHits);
-        }
+        return nextTimeHit;
     }
 
     void SimulationManager::ReportMixedRateLink(const PortLink& link, bool isOriginContinuous, double samplePeriod) const
@@ -425,37 +470,6 @@ namespace PySysLinkBase
         {
             spdlog::get("default_pysyslink")->warn("{} The solver does not stop at the samples, so the result depends on the steps that it takes. {}, or set AutomaticRateTransitions to true.",
                 description, solution);
-        }
-    }
-
-    void SimulationManager::GetTimeHitsToSampleTimes(std::shared_ptr<SimulationOptions> simulationOptions, std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>> blocksForEachDiscreteSampleTime)
-    {
-        std::map<double, std::vector<std::shared_ptr<SampleTime>>> timeHitsToSampleTimes;
-
-        for (std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>>::iterator iter = blocksForEachDiscreteSampleTime.begin(); iter != blocksForEachDiscreteSampleTime.end(); ++iter)
-        {
-            for (const double t : this->GetTimeHitsOfSamplePeriod(iter->first->GetDiscreteSampleTime()))
-            {
-                // Multiples of different periods can be the same time with different rounding
-                auto timeHit = timeHitsToSampleTimes.lower_bound(t);
-                if (timeHit != timeHitsToSampleTimes.begin() && AreTimesEqual(std::prev(timeHit)->first, t))
-                {
-                    timeHit = std::prev(timeHit);
-                }
-                if (timeHit == timeHitsToSampleTimes.end() || !AreTimesEqual(timeHit->first, t))
-                {
-                    timeHit = timeHitsToSampleTimes.insert(timeHit, {t, {}});
-                }
-                timeHit->second.push_back(iter->first);
-            }
-        }
-
-        this->timeHitsToSampleTimes = timeHitsToSampleTimes;
-        this->timeHits = {};
-
-        for (const auto& [time, sampleTimes] : timeHitsToSampleTimes)
-        {
-            this->timeHits.push_back(time);
         }
     }
 
@@ -541,12 +555,14 @@ namespace PySysLinkBase
         {
             this->nextSampleTimesToProcess.push_back(sampleTime);
         }
-        if (!this->timeHits.empty())
+        for (auto& [sampleTime, timeHits] : this->discreteTimeHits)
         {
-            const auto& discreteSampleTimes = this->timeHitsToSampleTimes[this->timeHits[0]];
-            this->nextSampleTimesToProcess.insert(this->nextSampleTimesToProcess.end(), discreteSampleTimes.begin(), discreteSampleTimes.end());
+            if (timeHits.lastSample >= 0)
+            {
+                this->nextSampleTimesToProcess.push_back(sampleTime);
+            }
+            this->SetNextSample(timeHits, 1);
         }
-        this->nextDiscreteTimeHitIndex = 1;
     }
 
     void SimulationManager::ProcessTimeHit(double currentTime, const std::vector<std::shared_ptr<SampleTime>>& sampleTimesToProcess)
@@ -579,7 +595,8 @@ namespace PySysLinkBase
             {
                 auto odeSolver = this->odeSolversForEachContinuousSampleTimeGroup[sampleTime];
                 const double suggestedTimeStep = odeSolver->GetNextSuggestedTimeStep();
-                odeSolver->DoStep(currentTime, std::isnan(suggestedTimeStep) ? odeSolver->firstTimeStep : suggestedTimeStep);
+                odeSolver->DoStep(currentTime, std::isnan(suggestedTimeStep) ? odeSolver->firstTimeStep : suggestedTimeStep,
+                    this->GetNextConnectedDiscreteTimeHit(sampleTime));
             }
         }
     }
@@ -647,6 +664,7 @@ namespace PySysLinkBase
             {
                 for (const auto& sampleTime : blockToProcess.sampleTimes)
                 {
+                    blockToProcess.block->NotifyReadInputs(sampleTime, this->currentTime);
                     blockToProcess.block->UpdateStates(sampleTime, this->currentTime);
                 }
             }
@@ -662,34 +680,37 @@ namespace PySysLinkBase
 
         double nextTimeHit = std::numeric_limits<double>::infinity();
         std::vector<std::shared_ptr<SampleTime>> sampleTimes = {};
-        
-        const bool hasDiscreteTimeHit = this->nextDiscreteTimeHitIndex < this->timeHits.size();
-        if (hasDiscreteTimeHit)
-        {
-            nextTimeHit = this->timeHits[this->nextDiscreteTimeHitIndex];
-            sampleTimes = this->timeHitsToSampleTimes[nextTimeHit];
-        }
-        for (const auto& [sampleTime, odeSolver] : this->odeSolversForEachContinuousSampleTimeGroup)
-        {
-            const double timeHit = std::min(odeSolver->GetNextTimeHit(), this->simulationOptions->stopTime);
+        auto addTimeHit = [&nextTimeHit, &sampleTimes](const std::shared_ptr<SampleTime>& sampleTime, double timeHit) {
             if (timeHit < nextTimeHit)
             {
                 nextTimeHit = timeHit;
                 sampleTimes = {sampleTime};
             }
-            else if (timeHit == nextTimeHit)
+            else if (timeHit == nextTimeHit && !sampleTimes.empty())
             {
                 sampleTimes.push_back(sampleTime);
             }
+        };
+
+        for (const auto& [sampleTime, timeHits] : this->discreteTimeHits)
+        {
+            addTimeHit(sampleTime, timeHits.nextTimeHit);
+        }
+        for (const auto& [sampleTime, odeSolver] : this->odeSolversForEachContinuousSampleTimeGroup)
+        {
+            addTimeHit(sampleTime, std::min(odeSolver->GetNextTimeHit(), this->simulationOptions->stopTime));
         }
 
         if (sampleTimes.empty())
         {
             return false;
         }
-        if (hasDiscreteTimeHit && nextTimeHit == this->timeHits[this->nextDiscreteTimeHitIndex])
+        for (auto& [sampleTime, timeHits] : this->discreteTimeHits)
         {
-            this->nextDiscreteTimeHitIndex += 1;
+            if (timeHits.nextTimeHit == nextTimeHit)
+            {
+                this->SetNextSample(timeHits, timeHits.nextSample + 1);
+            }
         }
         this->currentTime = nextTimeHit;
         this->nextSampleTimesToProcess = sampleTimes;

@@ -37,6 +37,7 @@ namespace PySysLinkBase
             }
         }
 
+        spdlog::get("default_pysyslink")->warn("EulerBackward did not converge in {} iterations at time {}. Use a smaller FirstTimeStep, or more MaximumIterations.", this->maximumIterations, currentTime);
         systemDerivatives(states_0, currentTime);
         return {true, statesEnd, timeStep};
     }

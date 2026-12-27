@@ -302,6 +302,7 @@ int runMain(int argc, char* argv[]) {
         blockEventsHandler
     );
     
+    model->CheckLinks();
     model->GetOrderedBlocks(); // Reports the algebraic loops, which would also make the sample times impossible to solve
     model->PropagateSampleTimes();
 

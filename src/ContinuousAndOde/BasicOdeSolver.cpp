@@ -57,26 +57,9 @@ namespace PySysLinkBase
         this->currentKnownTimeHit = std::lower_bound(this->knownTimeHits.begin(), this->knownTimeHits.end(), this->startTime) - this->knownTimeHits.begin();
     }
 
-    void BasicOdeSolver::AddKnownTimeHits(const std::vector<double>& timeHits)
+    void BasicOdeSolver::AlignKnownTimeHits(const std::function<double(double)>& alignTime)
     {
-        this->knownTimeHits.insert(this->knownTimeHits.end(), timeHits.begin(), timeHits.end());
-        this->SortKnownTimeHits();
-    }
-
-    void BasicOdeSolver::AlignKnownTimeHits(const std::vector<double>& sortedTimeHits)
-    {
-        for (double& knownTimeHit : this->knownTimeHits)
-        {
-            auto next = std::lower_bound(sortedTimeHits.begin(), sortedTimeHits.end(), knownTimeHit);
-            if (next != sortedTimeHits.end() && AreTimesEqual(*next, knownTimeHit))
-            {
-                knownTimeHit = *next;
-            }
-            else if (next != sortedTimeHits.begin() && AreTimesEqual(*std::prev(next), knownTimeHit))
-            {
-                knownTimeHit = *std::prev(next);
-            }
-        }
+        std::transform(this->knownTimeHits.begin(), this->knownTimeHits.end(), this->knownTimeHits.begin(), alignTime);
         this->SortKnownTimeHits();
     }
 
@@ -292,7 +275,7 @@ namespace PySysLinkBase
     }
 
 
-    void BasicOdeSolver::DoStep(double currentTime, double timeStep)
+    void BasicOdeSolver::DoStep(double currentTime, double timeStep, double nextDiscreteTimeHit)
     {
         auto systemLambda = [this](std::vector<double> states, double time) {
             return this->SystemModel(states, time);
@@ -307,6 +290,7 @@ namespace PySysLinkBase
 
         spdlog::get("default_pysyslink")->debug("Requested step size in time {}: {}", currentTime, timeStep);
 
+        double nextKnownTimeHit = nextDiscreteTimeHit;
         if (this->currentKnownTimeHit < this->knownTimeHits.size())
         {
             if (currentTime == this->knownTimeHits[this->currentKnownTimeHit])
@@ -317,14 +301,15 @@ namespace PySysLinkBase
             {
                 throw std::runtime_error("Current time is " + std::to_string(currentTime) + " but a known time hit should have already been resolved: " + std::to_string(this->knownTimeHits[this->currentKnownTimeHit]));
             }
-            if (this->currentKnownTimeHit < this->knownTimeHits.size() && (currentTime + timeStep) > this->knownTimeHits[this->currentKnownTimeHit])
+            if (this->currentKnownTimeHit < this->knownTimeHits.size())
             {
-                timeStep = this->knownTimeHits[this->currentKnownTimeHit] - currentTime;
-                spdlog::get("default_pysyslink")->debug("A step size was requested, but a known time hit had to be solved before. New proposed time step: {}", timeStep);
+                nextKnownTimeHit = std::min(nextKnownTimeHit, this->knownTimeHits[this->currentKnownTimeHit]);
             }
         }
-        else {
-            spdlog::get("default_pysyslink")->debug("Looks like last iteration");
+        if ((currentTime + timeStep) > nextKnownTimeHit)
+        {
+            timeStep = nextKnownTimeHit - currentTime;
+            spdlog::get("default_pysyslink")->debug("A step size was requested, but a known time hit had to be solved before. New proposed time step: {}", timeStep);
         }
 
         const std::vector<double> initialStates = this->GetStates();
@@ -423,9 +408,9 @@ namespace PySysLinkBase
         }
         this->nextSuggestedTimeStep = newSuggestedTimeStep;
         this->nextUnknownTimeHit = currentTime + appliedTimeStep;
-        if (this->currentKnownTimeHit < this->knownTimeHits.size() && AreTimesEqual(this->nextUnknownTimeHit, this->knownTimeHits[this->currentKnownTimeHit]))
+        if (std::isfinite(nextKnownTimeHit) && AreTimesEqual(this->nextUnknownTimeHit, nextKnownTimeHit))
         {
-            this->nextUnknownTimeHit = this->knownTimeHits[this->currentKnownTimeHit];
+            this->nextUnknownTimeHit = nextKnownTimeHit;
         }
     }
 

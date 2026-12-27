@@ -30,6 +30,10 @@ namespace PySysLinkBase
         // compute their outputs are first. Throws if there is an algebraic loop.
         const std::vector<std::shared_ptr<ISimulationBlock>> GetOrderedBlocks() const;
 
+        // Throws if a link uses a port that does not exist, or if there is more than one link to the same input. The
+        // inputs without a link are only warnings, they keep their initial value.
+        void CheckLinks() const;
+
         // Copies the outputs of the block to the inputs connected to them
         void PropagateOutputs(const std::shared_ptr<ISimulationBlock>& block);
         

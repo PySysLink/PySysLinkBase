@@ -42,22 +42,16 @@ To build and install PySysLinkBase on your system, follow these steps:
 
 ## Building and Running Tests
 
-To build and run the tests for PySysLinkBase:
+The tests use GoogleTest, which is downloaded when configuring, and run with CTest. They are built by default; add
+`-DBUILD_TESTING=OFF` to skip them:
 
-1. Create a separate build directory (or enable tests in your current build):
+```bash
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
-   ```bash
-   mkdir build_tests
-   cd build_tests
-   cmake -DENABLE_TESTS=ON ..
-   make
-   ```
-
-2. Run the test executable:
-
-   ```bash
-   ./Tests/test_main
-   ```
+`-DBUILD_EXAMPLES=ON` also builds the programs in `Examples`.
 
 ## Key Interfaces and Classes
 

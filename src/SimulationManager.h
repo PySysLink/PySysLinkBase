@@ -8,7 +8,9 @@
 #include "SimulationOutput.h"
 #include "BlockEvents/ValueUpdateBlockEvent.h"
 
+#include <cstdint>
 #include <map>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <functional>
@@ -29,7 +31,6 @@ namespace PySysLinkBase
         bool isRunningStepByStep = false;
         bool isFirstStepDone = false;
         std::vector<std::shared_ptr<SampleTime>> nextSampleTimesToProcess = {};
-        std::size_t nextDiscreteTimeHitIndex = 0;
         bool isStopRequested = false;
 
         struct BlockToProcess
@@ -61,13 +62,29 @@ namespace PySysLinkBase
     
         void ProcessBlock(std::shared_ptr<SimulationModel> simulationModel, std::shared_ptr<ISimulationBlock> block, std::shared_ptr<SampleTime> sampleTime, double currentTime, bool isMinorStep=false);
 
-        void GetTimeHitsToSampleTimes(std::shared_ptr<SimulationOptions> simulationOptions, std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>> blocksForEachDiscreteSampleTime);
+        // The time hits of a discrete sample time. Only the next one is stored, and it is computed from the number of the
+        // sample instead of adding the period to the last one, to not accumulate the rounding.
+        struct DiscreteTimeHits
+        {
+            double samplePeriod;
+            std::int64_t lastSample;
+            std::int64_t nextSample;
+            double nextTimeHit; // Infinity when there are no more
+        };
+        std::map<std::shared_ptr<SampleTime>, DiscreteTimeHits> discreteTimeHits;
+        void InitializeDiscreteTimeHits();
+        double GetTimeHitOfSample(const DiscreteTimeHits& timeHits, std::int64_t sample) const;
+        void SetNextSample(DiscreteTimeHits& timeHits, std::int64_t sample) const;
+        // Multiples of different periods can be the same time with different rounding. Gives the same value for all of them,
+        // so they can be compared exactly. The times that are not a discrete time hit are not changed.
+        double AlignToDiscreteTimeHits(double time) const;
 
         // Sets currentTime and nextSampleTimesToProcess to the next time hit. Returns false when there are no more.
         bool AdvanceToNextTimeHit();
-        std::vector<double> GetTimeHitsOfSamplePeriod(double samplePeriod) const;
-        // Makes the solvers stop at the time hits of the discrete blocks that share signals with the continuous ones
-        void AddDiscreteTimeHitsToSolvers();
+        // The discrete sample times that share signals with each continuous one. The solver stops at their time hits.
+        std::map<std::shared_ptr<SampleTime>, std::set<std::shared_ptr<SampleTime>>> connectedDiscreteSampleTimes;
+        void FindConnectedDiscreteSampleTimes();
+        double GetNextConnectedDiscreteTimeHit(const std::shared_ptr<SampleTime>& continuousSampleTime) const;
         // Warns about a link between a continuous and a discrete block, or throws, depending on the options
         void ReportMixedRateLink(const PortLink& link, bool isOriginContinuous, double samplePeriod) const;
 
@@ -78,8 +95,6 @@ namespace PySysLinkBase
         std::map<std::shared_ptr<SampleTime>, std::vector<std::shared_ptr<ISimulationBlock>>> blocksForEachContinuousSampleTimeGroup;
         std::vector<std::shared_ptr<ISimulationBlock>> blocksWithConstantSampleTime;
 
-        std::map<double, std::vector<std::shared_ptr<SampleTime>>> timeHitsToSampleTimes;
-        std::vector<double> timeHits;
         double currentTime;
 
         std::shared_ptr<SimulationModel> simulationModel;

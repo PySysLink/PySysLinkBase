@@ -1,190 +1,149 @@
 #include "SimulationOutput.h"
-#include <highfive/H5Easy.hpp>
-#include <highfive/eigen.hpp>
 #include <highfive/H5File.hpp>
+#include <highfive/H5DataSet.hpp>
+#include <highfive/H5DataSpace.hpp>
+#include <spdlog/spdlog.h>
+#include <algorithm>
 #include <fstream>
+#include <stdexcept>
 #include <variant>
 #include <complex>
 
 namespace PySysLinkBase
 {
+    namespace
+    {
+        constexpr std::size_t SAMPLES_IN_CHUNK = 1024;
+
+        // Adds samples at the end of a dataset, which is created with the first ones. The first dimension is the sample,
+        // and the others are the ones of each of them.
+        template <typename T>
+        void AppendToDataSet(HighFive::File& file, const std::string& path, const std::vector<T>& values, std::size_t samples, const std::vector<std::size_t>& sampleDimensions)
+        {
+            auto withSamples = [&](std::size_t firstDimension) {
+                std::vector<std::size_t> dimensions = {firstDimension};
+                dimensions.insert(dimensions.end(), sampleDimensions.begin(), sampleDimensions.end());
+                return dimensions;
+            };
+
+            if (!file.exist(path))
+            {
+                HighFive::DataSetCreateProps properties;
+                const std::vector<std::size_t> chunk = withSamples(SAMPLES_IN_CHUNK);
+                properties.add(HighFive::Chunking(std::vector<hsize_t>(chunk.begin(), chunk.end())));
+                file.createDataSet<T>(path, HighFive::DataSpace(withSamples(0), withSamples(HighFive::DataSpace::UNLIMITED)), properties);
+            }
+
+            HighFive::DataSet dataSet = file.getDataSet(path);
+            const std::size_t previousSamples = dataSet.getDimensions()[0];
+            if (dataSet.getDimensions() != withSamples(previousSamples))
+            {
+                throw std::runtime_error("Matrix dimensions changed for signal '" + path + "'");
+            }
+            dataSet.resize(withSamples(previousSamples + samples));
+            std::vector<std::size_t> offset(sampleDimensions.size() + 1, 0);
+            offset[0] = previousSamples;
+            auto selection = dataSet.select(offset, withSamples(samples));
+            if (sampleDimensions.empty())
+            {
+                selection.write(values);
+            }
+            else
+            {
+                selection.write_raw(values.data());
+            }
+        }
+
+        template <typename T>
+        void AppendValues(HighFive::File& file, const std::string& path, const std::vector<FullySupportedSignalValue>& values)
+        {
+            // The booleans are saved as integers
+            if constexpr (std::is_same_v<T, IntMatrix> || std::is_same_v<T, DoubleMatrix> || std::is_same_v<T, BoolMatrix> || std::is_same_v<T, ComplexMatrix>)
+            {
+                using Element = std::conditional_t<std::is_same_v<T, BoolMatrix>, int, typename T::Scalar>;
+                const auto& first = std::get<T>(values.front());
+                std::vector<Element> elements;
+                for (const auto& value : values)
+                {
+                    const auto& matrix = std::get<T>(value);
+                    if (matrix.rows() != first.rows() || matrix.cols() != first.cols())
+                    {
+                        throw std::runtime_error("Matrix dimensions changed for signal '" + path + "'");
+                    }
+                    for (Eigen::Index row = 0; row < matrix.rows(); ++row)
+                    {
+                        for (Eigen::Index column = 0; column < matrix.cols(); ++column)
+                        {
+                            elements.push_back(matrix(row, column));
+                        }
+                    }
+                }
+                AppendToDataSet(file, path, elements, values.size(), {static_cast<std::size_t>(first.rows()), static_cast<std::size_t>(first.cols())});
+            }
+            else
+            {
+                std::vector<std::conditional_t<std::is_same_v<T, bool>, int, T>> elements;
+                for (const auto& value : values)
+                {
+                    elements.push_back(std::get<T>(value));
+                }
+                AppendToDataSet(file, path, elements, values.size(), {});
+            }
+        }
+
+        void AppendTask(HighFive::File& file, const WriteTask& task)
+        {
+            std::visit([&](const auto& firstValue) {
+                AppendValues<std::decay_t<decltype(firstValue)>>(file, task.datasetPath + "/values", task.values);
+            }, task.values.front());
+            AppendToDataSet(file, task.datasetPath + "/times", task.times, task.times.size(), {});
+        }
+    }
+
     SimulationOutput::SimulationOutput(bool saveToVectors, bool saveToFileContinuously, std::string hdf5FileName)
         : saveToVectors(saveToVectors),
         saveToFileContinuously(saveToFileContinuously),
-        hdf5FileName(std::move(hdf5FileName)),
-        hdf5File(nullptr),         
-        dumpOptions(nullptr)
+        hdf5FileName(std::move(hdf5FileName))
     {
         if (this->saveToFileContinuously)
         {
-            // Use actual types here
-            this->dumpOptions = new H5Easy::DumpOptions();
-            static_cast<H5Easy::DumpOptions*>(this->dumpOptions)->setChunkSize({1024});
-            this->hdf5File = std::make_shared<H5Easy::File>(this->hdf5FileName, H5Easy::File::Overwrite);
-            this->writeTasks.clear();
-
-            this->ioThread = std::thread([this]{
-                WriteTask task;
-                while (this->taskQueue.pop(task))
+            auto file = std::make_shared<HighFive::File>(this->hdf5FileName, HighFive::File::Overwrite);
+            this->ioThread = std::thread([this, file]{
+                bool hasFailed = false;
+                for (WriteTask task; this->taskQueue.pop(task);)
                 {
-                    std::visit([&](auto&& arg) {
-                        using T = std::decay_t<decltype(arg)>;
-                        if constexpr (std::is_same_v<T, bool>)
-                        {
-                            for (const auto& value : task.values)
-                            {
-                                H5Easy::dump(*static_cast<H5Easy::File*>(this->hdf5File.get()),
-                                    task.datasetPath + "/values",
-                                    static_cast<int>(std::get<T>(*value)),
-                                    {lastFlushedIndex[task.datasetPath]},
-                                    *static_cast<H5Easy::DumpOptions*>(this->dumpOptions));
-                                lastFlushedIndex[task.datasetPath] += 1;
-                            }
-                        }
-                        else if constexpr (std::is_same_v<T, IntMatrix> || std::is_same_v<T, DoubleMatrix> || std::is_same_v<T, BoolMatrix> || std::is_same_v<T, ComplexMatrix>) {
-                            auto& file = *static_cast<H5Easy::File*>(this->hdf5File.get());
-
-                            const std::string path = task.datasetPath + "/values";
-
-                            for (const auto& value : task.values)
-                            {
-                                const auto& mat = std::get<T>(*value);
-
-                                //----------------------------------------------------------
-                                // First sample: create dataset
-                                //----------------------------------------------------------
-
-                                if (matrixDatasets.find(path) == matrixDatasets.end())
-                                {
-                                    matrixSizes[path] = {
-                                        static_cast<size_t>(mat.rows()),
-                                        static_cast<size_t>(mat.cols())
-                                    };
-
-                                    HighFive::DataSpace dataspace(
-                                        {
-                                            0,
-                                            static_cast<size_t>(mat.rows()),
-                                            static_cast<size_t>(mat.cols())
-                                        },
-                                        {
-                                            HighFive::DataSpace::UNLIMITED,
-                                            static_cast<size_t>(mat.rows()),
-                                            static_cast<size_t>(mat.cols())
-                                        }
-                                    );
-
-                                    HighFive::DataSetCreateProps props;
-
-                                    props.add(HighFive::Chunking({
-                                        1,
-                                        static_cast<size_t>(mat.rows()),
-                                        static_cast<size_t>(mat.cols())
-                                    }));
-
-                                    matrixDatasets[path] =
-                                        file.createDataSet<typename T::Scalar>(
-                                            path,
-                                            dataspace,
-                                            props);
-                                }
-
-                                //----------------------------------------------------------
-                                // Check dimensions
-                                //----------------------------------------------------------
-
-                                auto [rows, cols] = matrixSizes[path];
-
-                                if (rows != static_cast<size_t>(mat.rows()) ||
-                                    cols != static_cast<size_t>(mat.cols()))
-                                {
-                                    throw std::runtime_error(
-                                        "Matrix dimensions changed for signal '" + path + "'");
-                                }
-
-                                //----------------------------------------------------------
-                                // Append sample
-                                //----------------------------------------------------------
-
-                                auto& dataset = matrixDatasets[path];
-
-                                std::size_t sample = lastFlushedIndex[path];
-
-                                dataset.resize({
-                                    sample + 1,
-                                    rows,
-                                    cols
-                                });
-
-                                dataset.select(
-                                    {sample,0,0},
-                                    {1,rows,cols}
-                                ).write(mat);
-
-                                lastFlushedIndex[path]++;
-                            }
-                        }
-                        else
-                        {
-                            for (const auto& value : task.values)
-                            {
-                                H5Easy::dump(*static_cast<H5Easy::File*>(this->hdf5File.get()),
-                                    task.datasetPath + "/values",
-                                    std::get<T>(*value),
-                                    {lastFlushedIndex[task.datasetPath]},
-                                    *static_cast<H5Easy::DumpOptions*>(this->dumpOptions));
-                                lastFlushedIndex[task.datasetPath] += 1;
-                            }
-                        }
-                    }, *task.values[0]);
-
-                    lastFlushedIndex[task.datasetPath] -= task.times.size();
-
-                    for (const auto& time : task.times)
+                    if (hasFailed)
                     {
-                        H5Easy::dump(*static_cast<H5Easy::File*>(this->hdf5File.get()),
-                            task.datasetPath + "/times",
-                            time,
-                            {lastFlushedIndex[task.datasetPath]},
-                            *static_cast<H5Easy::DumpOptions*>(this->dumpOptions));
-                        lastFlushedIndex[task.datasetPath] += 1;
+                        continue;
+                    }
+                    try
+                    {
+                        AppendTask(*file, task);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        hasFailed = true;
+                        spdlog::get("default_pysyslink")->error("Could not save the signals to {}: {}", this->hdf5FileName, error.what());
                     }
                 }
-                static_cast<H5Easy::File*>(this->hdf5File.get())->flush();
+                file->flush();
             });
         }
-        this->lastFlushedIndex.clear();
     }
 
-    SimulationOutput::~SimulationOutput() {
-        if (saveToFileContinuously) {
-            for (auto& [path, task] : writeTasks) {
-                if (task.currentIndex > 0) {
-                    WriteTask finalTask;
-                    finalTask.datasetPath = task.datasetPath;
-                    finalTask.times.assign(
-                        task.times.begin(),
-                        task.times.begin() + task.currentIndex
-                    );
-                    finalTask.values.assign(
-                        task.values.begin(),
-                        task.values.begin() + task.currentIndex
-                    );
-                    finalTask.currentIndex = finalTask.times.size();
-                    taskQueue.push(finalTask);
+    SimulationOutput::~SimulationOutput()
+    {
+        if (this->saveToFileContinuously)
+        {
+            for (auto& [path, task] : this->writeTasks)
+            {
+                if (!task.values.empty())
+                {
+                    this->taskQueue.push(std::move(task));
                 }
             }
-            taskQueue.shutdown();
-            if (ioThread.joinable()) {
-                ioThread.join();
-            }
-        }
-        signals.clear();
-        
-        // Fix 2: Properly delete dumpOptions
-        if (dumpOptions) {
-            delete static_cast<H5Easy::DumpOptions*>(dumpOptions);
-            dumpOptions = nullptr;
+            this->taskQueue.shutdown();
+            this->ioThread.join();
         }
     }
 
@@ -204,6 +163,24 @@ namespace PySysLinkBase
         const FullySupportedSignalValue& value,
         double currentTime)
     {
+        if (this->saveToFileContinuously)
+        {
+            const std::string path = "/" + signalType + "/" + signalId;
+            WriteTask& task = this->writeTasks[path];
+            task.datasetPath = path;
+            task.times.push_back(currentTime);
+            task.values.push_back(value);
+            if (task.values.size() >= SAMPLES_IN_CHUNK)
+            {
+                this->taskQueue.push(std::move(task));
+                task = WriteTask();
+            }
+        }
+        if (!this->saveToVectors)
+        {
+            return;
+        }
+
         std::visit(
             [&](auto&& arg) {
                 using T = std::decay_t<decltype(arg)>;
@@ -215,6 +192,10 @@ namespace PySysLinkBase
     void SimulationOutput::WriteJson(const std::string& filename) const
     {
         std::ofstream out(filename);
+        if (!out)
+        {
+            throw std::runtime_error("Could not write the output file: " + filename);
+        }
 
         out << "{";
 
@@ -251,7 +232,7 @@ namespace PySysLinkBase
                     if (i)
                         out << ",";
 
-                    out << signal->times[i];
+                    WriteJsonValue(out, signal->times[i]);
                 }
 
                 out << "],";

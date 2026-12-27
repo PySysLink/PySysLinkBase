@@ -68,6 +68,10 @@ namespace PySysLinkBase
 
         static std::shared_ptr<ISimulationBlock> FindBlockById(std::string id, const std::vector<std::shared_ptr<ISimulationBlock>>& blocksToFind);
 
+        // Calls the callbacks of the inputs. It has to be called when the outputs of all the blocks are computed, because the
+        // blocks without direct feedthrough compute their outputs before their inputs have the value of the current time.
+        void NotifyReadInputs(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double currentTime);
+
         void RegisterReadInputsCallbacks(std::function<void (const std::string, const std::vector<std::shared_ptr<PySysLinkBase::InputPort>>, std::shared_ptr<PySysLinkBase::SampleTime>, double)> callback);
         void RegisterCalculateOutputCallbacks(std::function<void (const std::string, const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>>, std::shared_ptr<PySysLinkBase::SampleTime>, double)> callback);
         void RegisterUpdateConfigurationValueCallbacks(std::function<void (const std::string, const std::string, const ConfigurationValue)> callback);

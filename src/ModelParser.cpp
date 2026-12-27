@@ -223,7 +223,16 @@ namespace PySysLinkBase
             if (it == blockFactories.end()) {
                 throw std::invalid_argument("There is no IBlockFactory for block type: " + blockType + ". Is it supported?");
             } else {
-                blocks.push_back(std::move(it->second->CreateBlock(blocksConfigurations[i], blockEventsHandler)));
+                try
+                {
+                    blocks.push_back(it->second->CreateBlock(blocksConfigurations[i], blockEventsHandler));
+                }
+                catch (const std::exception& e)
+                {
+                    throw std::runtime_error(
+                        "Block " + ConfigurationValueManager::TryGetConfigurationValue<std::string>("Name", blocksConfigurations[i]) +
+                        " (" + ConfigurationValueManager::TryGetConfigurationValue<std::string>("Id", blocksConfigurations[i]) + "): " + e.what());
+                }
             }
         }
         return blocks;
@@ -256,13 +265,28 @@ namespace PySysLinkBase
         return std::string(begin, end);
     }
 
+    // All the text has to be the number, std::stod ignores what goes after it
+    double ParseDouble(const std::string& text)
+    {
+        std::size_t end = 0;
+        double value = 0.0;
+        try
+        {
+            value = std::stod(text, &end);
+        }
+        catch (const std::invalid_argument&)
+        {
+        }
+        if (end == 0 || end != text.size())
+        {
+            throw std::invalid_argument("Invalid number: '" + text + "'");
+        }
+        return value;
+    }
+
     std::complex<double> ModelParser::ParseComplex(const std::string& str)
     {
         std::string text = Trim(str);
-        spdlog::get("default_pysyslink")->debug("ParseComplex input='{}'", text);
-
-        if (text.empty())
-            throw std::invalid_argument("Invalid complex number format: " + str);
 
         while (!text.empty() && (text.front() == '(' || text.front() == '['))
             text.erase(text.begin());
@@ -270,47 +294,35 @@ namespace PySysLinkBase
             text.pop_back();
         text = Trim(text);
 
-        bool imagUnit = false;
-        if (!text.empty() && (text.back() == 'i' || text.back() == 'j'))
-        {
-            imagUnit = true;
-            text.pop_back();
-            text = Trim(text);
-        }
-
-        if (text.empty() || text == "+" || text == "-")
-            return std::complex<double>(0.0, text == "-" ? -1.0 : 1.0);
-
-        std::size_t splitPos = std::string::npos;
-        for (std::size_t i = 1; i < text.size(); ++i)
-        {
-            const char c = text[i];
-            if ((c == '+' || c == '-') && text[i - 1] != 'e' && text[i - 1] != 'E')
-            {
-                splitPos = i;
-                break;
-            }
-        }
+        if (text.empty())
+            throw std::invalid_argument("Invalid complex number format: " + str);
 
         try
         {
-            if (splitPos != std::string::npos)
-            {
-                const std::string realPart = Trim(text.substr(0, splitPos));
-                const std::string imagPart = Trim(text.substr(splitPos));
-                spdlog::get("default_pysyslink")->debug("ParseComplex split real='{}' imag='{}'", realPart, imagPart);
-                const double real = realPart.empty() ? 0.0 : std::stod(realPart);
-                const double imag = imagPart.empty() ? 1.0 : std::stod(imagPart);
-                return std::complex<double>(real, imag);
-            }
+            if (text.back() != 'i' && text.back() != 'j')
+                return std::complex<double>(ParseDouble(text), 0.0);
+            text.pop_back();
 
-            const double value = std::stod(text);
-            return imagUnit ? std::complex<double>(0.0, value) : std::complex<double>(value, 0.0);
+            // The imaginary part starts at the last sign that is not the one of an exponent
+            std::size_t splitPos = 0;
+            for (std::size_t i = 1; i < text.size(); ++i)
+            {
+                if ((text[i] == '+' || text[i] == '-') && text[i - 1] != 'e' && text[i - 1] != 'E')
+                    splitPos = i;
+            }
+            const std::string realPart = Trim(text.substr(0, splitPos));
+
+            // There can be spaces around the sign
+            std::string imaginaryPart = text.substr(splitPos);
+            imaginaryPart.erase(std::remove_if(imaginaryPart.begin(), imaginaryPart.end(), [](unsigned char ch){ return std::isspace(ch); }), imaginaryPart.end());
+            if (imaginaryPart.empty() || imaginaryPart == "+" || imaginaryPart == "-")
+                imaginaryPart += "1";
+
+            return std::complex<double>(realPart.empty() ? 0.0 : ParseDouble(realPart), ParseDouble(imaginaryPart));
         }
-        catch (const std::exception& ex)
+        catch (const std::invalid_argument&)
         {
-            spdlog::get("default_pysyslink")->error("ParseComplex failed for token '{}' : {}", text, ex.what());
-            throw;
+            throw std::invalid_argument("Invalid complex number format: " + str);
         }
     }
 
@@ -335,7 +347,7 @@ namespace PySysLinkBase
             }
             else
             {
-                return static_cast<T>(std::stod(token));
+                return static_cast<T>(ParseDouble(token));
             }
         }
 
@@ -352,127 +364,81 @@ namespace PySysLinkBase
             }
         }
 
+        // Rows of a matrix such as [[1, 2], [3, 4]]. The text is the one inside the outer brackets.
+        std::vector<std::string> SplitPythonRows(const std::string& text)
+        {
+            std::vector<std::string> rows;
+            std::size_t position = 0;
+            while (true)
+            {
+                const std::size_t start = text.find_first_not_of(" \t\r\n", position);
+                if (start == std::string::npos || text[start] != '[')
+                    throw std::runtime_error("Expected a row starting with '['.");
+                const std::size_t end = text.find(']', start);
+                if (end == std::string::npos)
+                    throw std::runtime_error("Unexpected end of matrix.");
+                rows.push_back(text.substr(start + 1, end - start - 1));
+
+                position = text.find_first_not_of(" \t\r\n", end + 1);
+                if (position == std::string::npos)
+                    return rows;
+                if (text[position] != ',')
+                    throw std::runtime_error("Expected ',' or ']'.");
+                ++position;
+            }
+        }
+
+        std::vector<std::string> Split(const std::string& text, char delimiter)
+        {
+            std::vector<std::string> parts;
+            std::size_t start = 0;
+            for (std::size_t end = text.find(delimiter); end != std::string::npos; end = text.find(delimiter, start))
+            {
+                parts.push_back(text.substr(start, end - start));
+                start = end + 1;
+            }
+            parts.push_back(text.substr(start));
+            return parts;
+        }
+
+        // The elements can be separated with commas or, as in MATLAB, only with spaces
+        std::vector<std::string> SplitElements(const std::string& row)
+        {
+            if (row.find(',') != std::string::npos)
+                return Split(row, ',');
+
+            std::istringstream stream(row);
+            std::vector<std::string> elements;
+            for (std::string element; stream >> element;)
+                elements.push_back(element);
+            return elements;
+        }
+
+        // Matrix written as in Python, [[1, 2], [3, 4]], or as in MATLAB, [1, 2; 3, 4]
         template<typename T>
         Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>
-        ParsePythonMatrixString(const std::string& text)
+        ParseMatrixString(const std::string& text)
         {
             const std::string trimmed = Trim(text);
             if (trimmed.size() < 2 || trimmed.front() != '[' || trimmed.back() != ']')
                 throw std::runtime_error("Matrix string must be enclosed in square brackets.");
 
-            std::vector<std::vector<T>> rows;
-            std::size_t i = 0;
-            const std::size_t n = trimmed.size();
-
-            auto skipWhitespace = [&]() {
-                while (i < n && std::isspace(static_cast<unsigned char>(trimmed[i])))
-                    ++i;
-            };
-
-            skipWhitespace();
-            if (i >= n || trimmed[i] != '[')
-                throw std::runtime_error("Expected '['.");
-            ++i;
-            skipWhitespace();
-
-            while (i < n)
-            {
-                if (trimmed[i] == ']')
-                {
-                    ++i;
-                    break;
-                }
-
-                if (trimmed[i] != '[')
-                    throw std::runtime_error("Expected row '['.");
-                ++i;
-
-                std::vector<T> row;
-                while (true)
-                {
-                    skipWhitespace();
-                    if (i >= n)
-                        throw std::runtime_error("Unexpected end of matrix.");
-
-                    std::string token;
-                    int parenDepth = 0;
-                    while (i < n)
-                    {
-                        char c = trimmed[i];
-                        if (c == '(')
-                            ++parenDepth;
-                        else if (c == ')')
-                            --parenDepth;
-
-                        if (parenDepth == 0 && (c == ',' || c == ']'))
-                            break;
-
-                        token += c;
-                        ++i;
-                    }
-
-                    token = Trim(token);
-                    if (token.empty())
-                        throw std::runtime_error("Empty matrix element.");
-
-                    spdlog::get("default_pysyslink")->debug("ParsePythonMatrixString token='{}'", token);
-                    row.push_back(ParseScalarToken<T>(token));
-
-                    skipWhitespace();
-                    if (i >= n)
-                        throw std::runtime_error("Unexpected end of matrix.");
-
-                    if (trimmed[i] == ',')
-                    {
-                        ++i;
-                        continue;
-                    }
-
-                    if (trimmed[i] == ']')
-                    {
-                        ++i;
-                        break;
-                    }
-
-                    throw std::runtime_error("Expected ',' or ']'.");
-                }
-
-                rows.push_back(std::move(row));
-                skipWhitespace();
-
-                if (i >= n)
-                    break;
-
-                if (trimmed[i] == ',')
-                {
-                    ++i;
-                    skipWhitespace();
-                    continue;
-                }
-
-                if (trimmed[i] == ']')
-                {
-                    ++i;
-                    break;
-                }
-
-                throw std::runtime_error("Expected ',' or ']'.");
-            }
-
-            if (rows.empty())
-                throw std::runtime_error("Matrix cannot be empty.");
-
-            const std::size_t cols = rows.front().size();
-            for (const auto& row : rows)
-            {
-                if (row.size() != cols)
-                    throw std::runtime_error("Matrix rows have different lengths.");
-            }
+            const std::string content = Trim(trimmed.substr(1, trimmed.size() - 2));
+            const std::vector<std::string> rows = !content.empty() && content.front() == '[' ? SplitPythonRows(content) : Split(content, ';');
+            const std::size_t cols = SplitElements(rows.front()).size();
 
             Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> mat(rows.size(), cols);
             for (std::size_t r = 0; r < rows.size(); ++r)
+            {
+                const std::vector<std::string> elements = SplitElements(rows[r]);
+                if (elements.empty())
+                    throw std::runtime_error("Matrix rows cannot be empty.");
+                if (elements.size() != cols)
+                    throw std::runtime_error("Matrix rows have different lengths.");
+
                 for (std::size_t c = 0; c < cols; ++c)
-                    mat(r, c) = rows[r][c];
+                    mat(r, c) = ParseScalarToken<T>(Trim(elements[c]));
+            }
 
             return mat;
         }
@@ -482,7 +448,7 @@ namespace PySysLinkBase
     Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> ParseMatrix(const YAML::Node& node)
     {
         if (node.IsScalar())
-            return ParsePythonMatrixString<T>(node.as<std::string>());
+            return ParseMatrixString<T>(node.as<std::string>());
 
         if (!node.IsSequence() || node.size() == 0)
             throw std::runtime_error("Matrix must be a non-empty sequence.");
@@ -527,7 +493,7 @@ namespace PySysLinkBase
         for (const auto& subNode : node)
         {
             if (subNode.IsScalar())
-                values.push_back(ParsePythonMatrixString<T>(subNode.as<std::string>()));
+                values.push_back(ParseMatrixString<T>(subNode.as<std::string>()));
             else
                 values.push_back(ParseMatrix<T>(subNode));
         }
@@ -543,7 +509,7 @@ namespace PySysLinkBase
         for (const auto& subNode : node)
         {
             if (subNode.IsScalar())
-                values.push_back(ParsePythonMatrixString<std::complex<double>>(subNode.as<std::string>()));
+                values.push_back(ParseMatrixString<std::complex<double>>(subNode.as<std::string>()));
             else
                 values.push_back(ParseComplexMatrix(subNode));
         }

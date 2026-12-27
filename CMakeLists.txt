@@ -13,11 +13,8 @@ set(INSTALLED_STATIC_LIB_NAME "PySysLinkBase-${PROJECT_VERSION}")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 
-option(ENABLE_TESTS "Enable building tests" OFF)
-
-if(ENABLE_TESTS)
-    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-endif()
+option(BUILD_EXAMPLES "Build the examples" OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Check if the user has already set CMAKE_INSTALL_PREFIX
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
@@ -40,8 +37,12 @@ message(STATUS "Default install path: ${CMAKE_INSTALL_PREFIX}")
 add_subdirectory(src)
 
 
-if(ENABLE_TESTS)
-    add_subdirectory(Tests)
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
+
+if(BUILD_EXAMPLES)
     add_subdirectory(Examples)
 endif()
 

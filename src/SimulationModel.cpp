@@ -1,14 +1,41 @@
 #include "SimulationModel.h"
 #include <stdexcept>
 #include <algorithm>
+#include <cmath>
 #include <functional>
-#include <numeric>
 #include <queue>
 #include <sstream>
 #include "spdlog/spdlog.h"
 
 namespace PySysLinkBase
 {  
+    namespace
+    {
+        // The longest period with time hits at all the samples of both periods. One of them is returned as it is when it
+        // is the result, so that inheriting a period does not change its rounding.
+        double GetCommonDivisor(double period1, double period2)
+        {
+            const double shortest = std::min(period1, period2);
+            double divisor = std::max(period1, period2);
+            double remainder = shortest;
+            while (remainder > 1e-9 * shortest)
+            {
+                const double nextRemainder = std::abs(std::remainder(divisor, remainder));
+                divisor = remainder;
+                remainder = nextRemainder;
+            }
+
+            const double parts = std::round(shortest / divisor);
+            if (parts > 1e6)
+            {
+                std::ostringstream message;
+                message << "Discrete sample times are incompatible: " << period1 << " and " << period2 << " have no common divisor.";
+                throw std::runtime_error(message.str());
+            }
+            return shortest / parts;
+        }
+    }
+
     SimulationModel::SimulationModel(std::vector<std::shared_ptr<ISimulationBlock>> simulationBlocks, std::vector<std::shared_ptr<PortLink>> portLinks, std::shared_ptr<IBlockEventsHandler> blockEventsHandler) 
     {
         this->simulationBlocks.insert(this->simulationBlocks.end(), std::make_move_iterator(simulationBlocks.begin()), std::make_move_iterator(simulationBlocks.end()));
@@ -42,6 +69,45 @@ namespace PySysLinkBase
             }
         }
         return std::pair<std::vector<std::shared_ptr<ISimulationBlock>>, std::vector<int>>(connectedBlocks, connectedPortIndexes);
+    }
+
+    void SimulationModel::CheckLinks() const
+    {
+        std::unordered_map<const ISimulationBlock*, std::vector<int>> linksOfInputs;
+        for (const auto& block : this->simulationBlocks)
+        {
+            linksOfInputs[block.get()].resize(block->GetInputPorts().size(), 0);
+        }
+
+        for (const auto& link : this->portLinks)
+        {
+            if (link->originBlockPortIndex < 0 || link->originBlockPortIndex >= link->originBlock->GetOutputPorts().size())
+            {
+                throw std::out_of_range("Block " + link->originBlock->GetName() + " (" + link->originBlock->GetId() + ") has no output port " + std::to_string(link->originBlockPortIndex) + ".");
+            }
+            auto& linksOfBlock = linksOfInputs.at(link->sinkBlock.get());
+            if (link->sinkBlockPortIndex < 0 || link->sinkBlockPortIndex >= linksOfBlock.size())
+            {
+                throw std::out_of_range("Block " + link->sinkBlock->GetName() + " (" + link->sinkBlock->GetId() + ") has no input port " + std::to_string(link->sinkBlockPortIndex) + ".");
+            }
+            linksOfBlock[link->sinkBlockPortIndex] += 1;
+        }
+
+        for (const auto& block : this->simulationBlocks)
+        {
+            const auto& linksOfBlock = linksOfInputs.at(block.get());
+            for (std::size_t i = 0; i < linksOfBlock.size(); i++)
+            {
+                if (linksOfBlock[i] > 1)
+                {
+                    throw std::runtime_error("Block " + block->GetName() + " (" + block->GetId() + ") has more than one link to the input port " + std::to_string(i) + ".");
+                }
+                if (linksOfBlock[i] == 0)
+                {
+                    spdlog::get("default_pysyslink")->warn("Block {} ({}) has nothing connected to the input port {}.", block->GetName(), block->GetId(), i);
+                }
+            }
+        }
     }
 
     void SimulationModel::PropagateOutputs(const std::shared_ptr<ISimulationBlock>& block)
@@ -270,20 +336,6 @@ namespace PySysLinkBase
             }
         };
 
-        auto areSampleTimesCompatible = [](const SampleTime& st1, const SampleTime& st2) -> bool {
-            if (st1.GetSampleTimeType() == SampleTimeType::constant && st2.GetSampleTimeType() == SampleTimeType::constant) {
-                return true;
-            }
-            if (st1.GetSampleTimeType() == SampleTimeType::continuous && st2.GetSampleTimeType() == SampleTimeType::continuous) {
-                return st1.GetContinuousSampleTimeGroup() == st2.GetContinuousSampleTimeGroup();
-            }
-            if (st1.GetSampleTimeType() == SampleTimeType::discrete && st2.GetSampleTimeType() == SampleTimeType::discrete) {
-                double gcdSampleTimeMs = std::gcd(static_cast<int>(st1.GetDiscreteSampleTime()*1000), static_cast<int>(st2.GetDiscreteSampleTime()*1000));
-                return gcdSampleTimeMs > 0;
-            }
-            return false;
-        };
-
         auto resolveSampleTime = [](const std::shared_ptr<SampleTime> st1, const std::shared_ptr<SampleTime> st2) -> std::shared_ptr<SampleTime> {
             if (st1->GetSampleTimeType() == SampleTimeType::multirate || st2->GetSampleTimeType() == SampleTimeType::multirate) {
                 throw std::runtime_error("Multirate sample times are not supported for sample time resolution.");
@@ -299,12 +351,7 @@ namespace PySysLinkBase
                 return st1; // Continuous resolves to continuous
             }
             if (st1->GetSampleTimeType() == SampleTimeType::discrete && st2->GetSampleTimeType() == SampleTimeType::discrete) {
-                double gcdSampleTimeMs = std::gcd(static_cast<int64_t>(st1->GetDiscreteSampleTime()*1e9), static_cast<int64_t>(st2->GetDiscreteSampleTime()*1e9));
-                if (gcdSampleTimeMs > 0) {
-                    return std::make_shared<SampleTime>(SampleTimeType::discrete, gcdSampleTimeMs/1e9);
-                } else {
-                    throw std::runtime_error("Discrete sample times are incompatible: No common multiple found.");
-                }
+                return std::make_shared<SampleTime>(SampleTimeType::discrete, GetCommonDivisor(st1->GetDiscreteSampleTime(), st2->GetDiscreteSampleTime()));
             }
             if (st1->GetSampleTimeType() == SampleTimeType::constant) return st2;
             if (st2->GetSampleTimeType() == SampleTimeType::constant) return st1;
@@ -559,7 +606,7 @@ namespace PySysLinkBase
             if (!hasKnownSampleTime(block->GetSampleTime())) {
                 // Log detailed info before throwing
                 spdlog::get("default_pysyslink")->error("Sample time unresolved for block '{}' (id). Details: {}", block->GetId(), sampleTimeDetails(block->GetSampleTime()));
-                throw std::runtime_error(std::string("Sample time propagation failed: Unresolved sample times remain. Block: ") + block->GetId());
+                throw std::runtime_error("Sample time propagation failed: The sample time of the block " + block->GetName() + " (" + block->GetId() + ") cannot be inherited. Set it, or connect the block to others with a sample time.");
             }
         }
 

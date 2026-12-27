@@ -1,5 +1,3 @@
-// Tests/test_model_parser.cpp
-
 #include <gtest/gtest.h>
 #include <PySysLinkBase/SimulationModel.h>
 #include <PySysLinkBase/IBlockFactory.h>
@@ -75,6 +73,21 @@ TEST_F(ModelParserTestFixture, AlgebraicLoopIsReported) {
         EXPECT_NE(std::string(error.what()).find("loop1"), std::string::npos) << error.what();
         EXPECT_NE(std::string(error.what()).find("loop2"), std::string::npos) << error.what();
     }
+}
+
+TEST_F(ModelParserTestFixture, WrongLinksAreReported) {
+    using PySysLinkBase::PortLink;
+    const auto& blocks = simulationModel->simulationBlocks;
+    EXPECT_NO_THROW(simulationModel->CheckLinks());
+
+    auto check = [&](std::vector<std::shared_ptr<PortLink>> links) {
+        PySysLinkBase::SimulationModel(blocks, links, simulationModel->blockEventsHandler).CheckLinks();
+    };
+    EXPECT_NO_THROW(check({})); // The disconnected inputs are only a warning
+    EXPECT_THROW(check({std::make_shared<PortLink>(blocks[0], blocks[1], 1, 0)}), std::out_of_range);
+    EXPECT_THROW(check({std::make_shared<PortLink>(blocks[0], blocks[1], 0, 1)}), std::out_of_range);
+    const auto link = std::make_shared<PortLink>(blocks[0], blocks[1], 0, 0);
+    EXPECT_THROW(check({link, link}), std::runtime_error);
 }
 
 // Test that PropagateSampleTimes sets a non-null sample time for each block.

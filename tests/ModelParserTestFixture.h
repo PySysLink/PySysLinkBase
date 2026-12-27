@@ -1,4 +1,3 @@
-// Tests/test_model_parser_fixture.h
 #ifndef MODEL_PARSER_TEST_FIXTURE_H
 #define MODEL_PARSER_TEST_FIXTURE_H
 
@@ -45,8 +44,8 @@ protected:
         // Create a dummy block factory and add it to the registry.
         blockFactories["dummy"] = std::make_shared<DummyBlockFactory>();
 
-        // Set the YAML file path (adjust the path if needed)
-        yamlFile = "../Tests/dummy_system.yaml";
+        // Set the YAML file path
+        yamlFile = std::string(TEST_DATA_DIR) + "/dummy_system.yaml";
 
         // Parse the YAML file to create a simulation model.
         simulationModel = PySysLinkBase::ModelParser::ParseFromYaml(yamlFile, blockFactories, blockEventsHandler);
