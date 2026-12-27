@@ -179,6 +179,30 @@ namespace PySysLinkBase
         return events;
     }
 
+    std::vector<std::pair<double, double>> BasicOdeSolver::EvaluateEvents(const std::vector<double>& states, double time)
+    {
+        // Blocks without states only see the candidate states through their inputs
+        this->SetStates(states);
+        this->ComputeMinorOutputs(this->sampleTime, time);
+        return this->GetEvents(this->sampleTime, time, states);
+    }
+
+    bool BasicOdeSolver::HasSignChange(const std::vector<std::pair<double, double>>& initialEvents, const std::vector<std::pair<double, double>>& currentEvents)
+    {
+        if (initialEvents.size() != currentEvents.size())
+        {
+            throw std::runtime_error("The number of events changed during a step, from " + std::to_string(initialEvents.size()) + " to " + std::to_string(currentEvents.size()));
+        }
+        for (std::size_t i = 0; i < currentEvents.size(); i++)
+        {
+            if ((initialEvents[i].first < 0) != (currentEvents[i].first < 0))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void BasicOdeSolver::SetStates(std::vector<double> newStates)
     {
         int currentIndex = 0;
@@ -241,12 +265,12 @@ namespace PySysLinkBase
         if (this->odeStepSolver->IsJacobianNeeded())
         {
             spdlog::get("default_pysyslink")->debug("Jacobian needed");
-            result = this->odeStepSolver->SolveStep(systemLambda, systemJacobianLambda, this->GetStates(), currentTime, timeStep);
+            result = this->odeStepSolver->SolveStep(systemLambda, systemJacobianLambda, states_0, currentTime, timeStep);
         }
         else
         {
             spdlog::get("default_pysyslink")->debug("Jacobian not needed");
-            result = this->odeStepSolver->SolveStep(systemLambda, this->GetStates(), currentTime, timeStep);
+            result = this->odeStepSolver->SolveStep(systemLambda, states_0, currentTime, timeStep);
         }
         return result;
     }
@@ -286,80 +310,93 @@ namespace PySysLinkBase
             spdlog::get("default_pysyslink")->debug("Looks like last iteration");
         }
 
-        std::vector<std::pair<double, double>> initialEvents = this->GetEvents(this->sampleTime, currentTime, this->GetStates());
-        
-        double appliedTimeStep = timeStep;
+        const std::vector<double> initialStates = this->GetStates();
 
-        std::tuple<bool, std::vector<double>, double> result = this->OdeStepSolverStep(systemLambda, systemJacobianLambda, this->GetStates(), currentTime, appliedTimeStep);
+        auto tryStep = [&](double step) {
+            return this->OdeStepSolverStep(systemLambda, systemJacobianLambda, initialStates, currentTime, step);
+        };
 
-        spdlog::get("default_pysyslink")->debug("Step solver result done");
+        // Reduces the step until the solver accepts it. Updates the step to the accepted one.
+        auto stepUntilAccepted = [&](double& step) {
+            auto result = tryStep(step);
+            while (!std::get<0>(result))
+            {
+                spdlog::get("default_pysyslink")->debug("Step with size: {} rejected, trying new suggested step size; {}", step, std::get<2>(result));
+                step = std::get<2>(result);
+                result = tryStep(step);
+            }
+            return result;
+        };
 
-        double newSuggestedTimeStep = std::get<2>(result);
-        while (!std::get<0>(result))
-        {
-            spdlog::get("default_pysyslink")->debug("Step with size: {} rejected, trying new suggested step size; {}", appliedTimeStep, newSuggestedTimeStep);
-            appliedTimeStep = newSuggestedTimeStep;
-            result = this->OdeStepSolverStep(systemLambda, systemJacobianLambda, this->GetStates(), currentTime, newSuggestedTimeStep);
-            newSuggestedTimeStep = std::get<2>(result);
-        }
-
-        this->nextTimeHitStates = std::get<1>(result);
-
+        std::vector<std::pair<double, double>> initialEvents = {};
         if (this->activateEvents)
         {
-            std::vector<std::pair<double, double>> currentEvents = this->GetEvents(this->sampleTime, currentTime + appliedTimeStep, nextTimeHitStates);
-            bool isThereEvent = false;
-            for (int i = 0; i < currentEvents.size(); i++)
-            {
-                spdlog::get("default_pysyslink")->debug("Current event {}: {}", i, currentEvents[i].first);
-                spdlog::get("default_pysyslink")->debug("Initial event {}: {}", i, initialEvents[i].first);
-                if ((initialEvents[i].first < 0) != (currentEvents[i].first < 0))
-                {
-                    isThereEvent = true;
-                }
-            }
+            initialEvents = this->EvaluateEvents(initialStates, currentTime);
+        }
 
-            if (isThereEvent)
+        double appliedTimeStep = timeStep;
+        auto result = stepUntilAccepted(appliedTimeStep);
+        double newSuggestedTimeStep = std::get<2>(result);
+
+        if (!initialEvents.empty())
+        {
+            while (this->HasSignChange(initialEvents, this->EvaluateEvents(std::get<1>(result), currentTime + appliedTimeStep)))
             {
+                // Bisection. There is no event until t_1, and there is one until t_2, whose step is in result.
                 double t_1 = currentTime;
                 double t_2 = currentTime + appliedTimeStep;
                 spdlog::get("default_pysyslink")->debug("Event happened on interval {} - {}", t_1, t_2);
 
+                bool isStepRejected = false;
+                double rejectedSuggestedTimeStep = 0.0;
                 while ((t_2 - t_1) > this->eventTolerance)
                 {
-                    auto currentIntervalCenterResult = this->OdeStepSolverStep(systemLambda, systemJacobianLambda, this->GetStates(), currentTime, (t_2+t_1)/2 - currentTime);
-
-                    std::vector<std::pair<double, double>> currentIntervalCenterEvents = this->GetEvents(this->sampleTime, (t_2+t_1)/2, std::get<1>(currentIntervalCenterResult));
-                    bool isThereEventInCurrentIntervalHalf = false;
-                    for (int i = 0; i < currentIntervalCenterEvents.size(); i++)
+                    const double center = t_1 + (t_2 - t_1) / 2;
+                    if (center <= t_1 || center >= t_2)
                     {
-                        spdlog::get("default_pysyslink")->debug("Initial event i: {}. Current event i: {}", initialEvents[i].first, currentIntervalCenterEvents[i].first);
-                        if ((initialEvents[i].first < 0) != (currentIntervalCenterEvents[i].first < 0))
-                        {
-                            isThereEventInCurrentIntervalHalf = true;
-                        }
+                        break; // The tolerance is below the resolution of the time
                     }
-                    if (isThereEventInCurrentIntervalHalf)
+
+                    auto centerResult = tryStep(center - currentTime);
+                    if (!std::get<0>(centerResult))
                     {
-                        spdlog::get("default_pysyslink")->debug("Event happened on interval {} - {}, reduce t_2 in {}", t_1, (t_2+t_1)/2, (t_2-t_1)/2);
-                                    
-                        t_2 -= (t_2-t_1)/2;
+                        isStepRejected = true;
+                        rejectedSuggestedTimeStep = std::get<2>(centerResult);
+                        break;
+                    }
+
+                    if (this->HasSignChange(initialEvents, this->EvaluateEvents(std::get<1>(centerResult), center)))
+                    {
+                        t_2 = center;
+                        result = centerResult;
                     }
                     else
                     {
-                        spdlog::get("default_pysyslink")->debug("No event on interval {} - {}, increase t_1 in {}", t_1, (t_2+t_1)/2, (t_2-t_1)/2);
-                        t_1 += (t_2-t_1)/2;
+                        t_1 = center;
                     }
                 }
-                auto eventResolutionTimeResult = this->OdeStepSolverStep(systemLambda, systemJacobianLambda, this->GetStates(), currentTime, t_2 - currentTime);
 
-                appliedTimeStep = t_2 - currentTime;
-                this->nextTimeHitStates = std::get<1>(eventResolutionTimeResult);
-                newSuggestedTimeStep = std::get<2>(eventResolutionTimeResult);
+                if (!isStepRejected)
+                {
+                    spdlog::get("default_pysyslink")->debug("Event resolved, new time hit: {}", t_2);
+                    // The step was shortened by the event, not by the solver, so the next one can be as long as the original
+                    newSuggestedTimeStep = std::max(std::get<2>(result), appliedTimeStep);
+                    appliedTimeStep = t_2 - currentTime;
+                    break;
+                }
 
-                spdlog::get("default_pysyslink")->debug("Event resolved, new time hit: {}", t_2);
+                // A rejected step has no valid states. Start again with the smaller step that the solver suggests.
+                appliedTimeStep = rejectedSuggestedTimeStep;
+                result = stepUntilAccepted(appliedTimeStep);
+                newSuggestedTimeStep = std::get<2>(result);
             }
         }
+
+        // Leave the blocks as they are at the start of the step, the outputs for that time are computed after this
+        this->SetStates(initialStates);
+        this->ComputeMinorOutputs(this->sampleTime, currentTime);
+
+        this->nextTimeHitStates = std::get<1>(result);
         spdlog::get("default_pysyslink")->debug("Applied step size in time {}: {}", currentTime, appliedTimeStep);
 
         this->nextSuggestedTimeStep = newSuggestedTimeStep;

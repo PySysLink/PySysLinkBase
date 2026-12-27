@@ -37,7 +37,10 @@ namespace PySysLinkBase
                 std::vector<double> newStates = states_0; // Initial state
                 double dt = timeStep;
 
-                boost::numeric::odeint::controlled_step_result result = this->controlledStepper.try_step(systemFunction, newStates, currentTime, dt);
+                // Some steppers (dopri5) keep the derivative at the end of the last accepted step to start the next one.
+                // It is not valid here, as a step can be repeated from the same start to locate an event.
+                T stepper = this->controlledStepper;
+                boost::numeric::odeint::controlled_step_result result = stepper.try_step(systemFunction, newStates, currentTime, dt);
                 // controlled_step_result result = stepper.try_step(systemFunction, newStates, currentTime, dt);
 
                 system(states_0, currentTime); // Set initial states again, may be optimized

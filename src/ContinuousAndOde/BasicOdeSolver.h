@@ -42,6 +42,10 @@ namespace PySysLinkBase
             bool activateEvents;
             double eventTolerance;
             const std::vector<std::pair<double, double>> GetEvents(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double eventTime, std::vector<double> eventTimeStates) const;
+
+            // Event values of the blocks for some candidate states. Leaves the blocks with those states.
+            std::vector<std::pair<double, double>> EvaluateEvents(const std::vector<double>& states, double time);
+            static bool HasSignChange(const std::vector<std::pair<double, double>>& initialEvents, const std::vector<std::pair<double, double>>& currentEvents);
         public:
             double firstTimeStep;
 
@@ -51,7 +55,7 @@ namespace PySysLinkBase
             BasicOdeSolver(std::shared_ptr<IOdeStepSolver> odeStepSolver, std::shared_ptr<SimulationModel> simulationModel, 
                             std::vector<std::shared_ptr<ISimulationBlock>> simulationBlocks, std::shared_ptr<SampleTime> sampleTime, 
                             std::shared_ptr<SimulationOptions> simulationOptions,
-                            double firstTimeStep = 1e-6, bool activateEvents=true, double eventTolerance=1e-2);
+                            double firstTimeStep = 1e-6, bool activateEvents=true, double eventTolerance=1e-6);
             
             void UpdateStatesToNextTimeHits();
             void DoStep(double currentTime, double timeStep);

@@ -69,7 +69,7 @@ namespace PySysLinkBase
                 spdlog::get("default_pysyslink")->debug("Activate events not found in configuration, using default value: {}", activateEvents);
             }
             
-            double eventTolerance = 1e-2;
+            double eventTolerance = 1e-6;
             try
             {
                 eventTolerance = ConfigurationValueManager::TryGetConfigurationValue<double>("EventTolerance", this->simulationOptions->solversConfiguration[selectedKey]);
