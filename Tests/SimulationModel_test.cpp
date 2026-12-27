@@ -84,3 +84,83 @@ TEST_F(ModelParserTestFixture, PropagateSampleTimesTest) {
         EXPECT_NE(block->GetSampleTime(), nullptr) << "Each block should have a non-null sample time after propagation.";
     }
 }
+
+// Sample times of blocks that are connected directly, being some continuous and others discrete
+class MixedSampleTimesTest : public ModelParserTestFixture {
+protected:
+    using SampleTime = PySysLinkBase::SampleTime;
+    using Type = PySysLinkBase::SampleTimeType;
+
+    class Block : public DummySimulationBlock {
+    private:
+        std::shared_ptr<SampleTime> sampleTime;
+    public:
+        Block(const std::string& id, std::shared_ptr<SampleTime> sampleTime, int inputs, int outputs, std::shared_ptr<PySysLinkBase::IBlockEventsHandler> handler)
+            : DummySimulationBlock({
+                {"Id", id}, {"Name", id}, {"InputPortNumber", inputs}, {"OutputPortNumber", outputs},
+                {"InputPortTypes", std::vector<std::string>(inputs, "FullySupportedSignalValue.double")},
+                {"OutputPortTypes", std::vector<std::string>(outputs, "FullySupportedSignalValue.double")}
+            }, handler, inputs, outputs), sampleTime(sampleTime) {}
+        const std::shared_ptr<SampleTime> GetSampleTime() const override { return sampleTime; }
+        void SetSampleTime(std::shared_ptr<SampleTime> newSampleTime) override { sampleTime = newSampleTime; }
+    };
+
+    std::vector<std::shared_ptr<PySysLinkBase::ISimulationBlock>> blocks;
+    std::vector<std::shared_ptr<PySysLinkBase::PortLink>> links;
+
+    std::shared_ptr<PySysLinkBase::ISimulationBlock> Add(const std::string& id, std::shared_ptr<SampleTime> sampleTime, int inputs, int outputs) {
+        blocks.push_back(std::make_shared<Block>(id, sampleTime, inputs, outputs, simulationModel->blockEventsHandler));
+        return blocks.back();
+    }
+    void Link(std::shared_ptr<PySysLinkBase::ISimulationBlock> origin, std::shared_ptr<PySysLinkBase::ISimulationBlock> sink, int sinkPort = 0) {
+        links.push_back(std::make_shared<PySysLinkBase::PortLink>(origin, sink, 0, sinkPort));
+    }
+    void Propagate() {
+        PySysLinkBase::SimulationModel(blocks, links, simulationModel->blockEventsHandler).PropagateSampleTimes();
+    }
+
+    static std::shared_ptr<SampleTime> Continuous() { return std::make_shared<SampleTime>(Type::continuous, 1); }
+    static std::shared_ptr<SampleTime> Discrete(double period) { return std::make_shared<SampleTime>(Type::discrete, period); }
+    static std::shared_ptr<SampleTime> Inherited(std::vector<Type> types) { return std::make_shared<SampleTime>(Type::inherited, types); }
+};
+
+TEST_F(MixedSampleTimesTest, OneOutputToContinuousAndDiscrete) {
+    auto source = Add("source", Continuous(), 0, 1);
+    auto function = Add("function", Inherited({Type::continuous, Type::discrete}), 1, 1);
+    auto integrator = Add("integrator", Continuous(), 1, 0);
+    auto delay = Add("delay", Discrete(0.5), 1, 0);
+    Link(source, function);
+    Link(function, integrator);
+    Link(function, delay);
+    Propagate();
+    EXPECT_EQ(function->GetSampleTime()->GetSampleTimeType(), Type::continuous);
+    EXPECT_EQ(delay->GetSampleTime()->GetDiscreteSampleTime(), 0.5);
+}
+
+TEST_F(MixedSampleTimesTest, ContinuousAndDiscreteInputs) {
+    auto discrete = Add("discrete", Discrete(0.5), 0, 1);
+    auto continuous = Add("continuous", Continuous(), 0, 1);
+    auto adder = Add("adder", Inherited({Type::continuous, Type::discrete}), 2, 0);
+    auto accumulator = Add("accumulator", Inherited({Type::discrete}), 2, 0);
+    for (const auto& sink : {adder, accumulator}) {
+        Link(discrete, sink, 0);
+        Link(continuous, sink, 1);
+    }
+    Propagate();
+    EXPECT_EQ(adder->GetSampleTime()->GetSampleTimeType(), Type::continuous);
+    ASSERT_EQ(accumulator->GetSampleTime()->GetSampleTimeType(), Type::discrete);
+    EXPECT_EQ(accumulator->GetSampleTime()->GetDiscreteSampleTime(), 0.5);
+}
+
+TEST_F(MixedSampleTimesTest, InheritanceErrorNamesTheBlock) {
+    auto source = Add("source", Continuous(), 0, 1);
+    auto delay = Add("my_delay", Inherited({Type::discrete}), 1, 0);
+    Link(source, delay);
+    try {
+        Propagate();
+        FAIL() << "A discrete block can not inherit a continuous sample time.";
+    }
+    catch (const std::runtime_error& error) {
+        EXPECT_NE(std::string(error.what()).find("my_delay"), std::string::npos) << error.what();
+    }
+}

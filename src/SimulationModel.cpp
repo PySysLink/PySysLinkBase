@@ -309,7 +309,50 @@ namespace PySysLinkBase
             if (st1->GetSampleTimeType() == SampleTimeType::constant) return st2;
             if (st2->GetSampleTimeType() == SampleTimeType::constant) return st1;
 
-            throw std::runtime_error("Incompatible sample times: Continuous and discrete types cannot mix.");
+            // Mixed continuous and discrete resolve to continuous, as it is the fastest one. The SimulationManager
+            // converts between rates, or reports it, on each of the links that mix them.
+            return st1->GetSampleTimeType() == SampleTimeType::continuous ? st1 : st2;
+        };
+
+        // inheritingSampleTime is the one that would be replaced by the result. If it is not inherited there is
+        // nothing to replace, and this only checks that the sample times can be used together.
+        auto resolveSampleTimes = [&](std::vector<std::shared_ptr<SampleTime>> sampleTimes, const std::shared_ptr<SampleTime>& inheritingSampleTime) -> std::shared_ptr<SampleTime> {
+            if (inheritingSampleTime->GetSampleTimeType() == SampleTimeType::inherited)
+            {
+                const auto supportedTypes = inheritingSampleTime->GetSupportedSampleTimeTypesForInheritance();
+                const bool isContinuousSupported = std::find(supportedTypes.begin(), supportedTypes.end(), SampleTimeType::continuous) != supportedTypes.end();
+                const bool hasDiscrete = std::any_of(sampleTimes.begin(), sampleTimes.end(), [](const auto& sampleTime) {
+                    return sampleTime->GetSampleTimeType() == SampleTimeType::discrete;
+                });
+                if (!isContinuousSupported && hasDiscrete)
+                {
+                    sampleTimes.erase(std::remove_if(sampleTimes.begin(), sampleTimes.end(), [](const auto& sampleTime) {
+                        return sampleTime->GetSampleTimeType() == SampleTimeType::continuous;
+                    }), sampleTimes.end());
+                }
+            }
+
+            std::shared_ptr<SampleTime> resolvedSampleTime = sampleTimes.front();
+            for (const auto& sampleTime : sampleTimes)
+            {
+                resolvedSampleTime = resolveSampleTime(resolvedSampleTime, sampleTime);
+            }
+            return resolvedSampleTime;
+        };
+
+        auto getSampleTimeInIndex = [](const std::shared_ptr<SampleTime>& sampleTime, int multirateIndex) -> std::shared_ptr<SampleTime> {
+            return sampleTime->GetSampleTimeType() == SampleTimeType::multirate && multirateIndex != -1 ? sampleTime->GetMultirateSampleTimes()[multirateIndex] : sampleTime;
+        };
+
+        auto describeInheritanceError = [](const ISimulationBlock& block, const SampleTime& resolvedSampleTime, const std::vector<SampleTimeType>& supportedTypes) -> std::string {
+            std::string supported;
+            for (const auto type : supportedTypes)
+            {
+                supported += (supported.empty() ? "" : ", ") + SampleTime::SampleTimeTypeString(type);
+            }
+            return "Sample time propagation failed: " + block.GetName() + " (" + block.GetId() + ") inherits its sample time, and the blocks connected to it are "
+                + SampleTime::SampleTimeTypeString(resolvedSampleTime.GetSampleTimeType()) + ", but it only supports: " + supported
+                + ". Set the sample time of the block instead of inheriting it, or convert the signal before it.";
         };
 
         bool performForwardPropagation = true;
@@ -356,10 +399,8 @@ namespace PySysLinkBase
                         spdlog::get("default_pysyslink")->debug("All inputs resolved for block: {}", block->GetId());
                         const std::shared_ptr<SampleTime> blockSampleTime = block->GetSampleTime();
 
-                        std::shared_ptr<SampleTime> resolvedSampleTime = inputSampleTimes.front();
-                        for (const auto& inputSampleTime : inputSampleTimes) {
-                            resolvedSampleTime = resolveSampleTime(resolvedSampleTime, inputSampleTime);
-                        }
+                        const int inputIndex = blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate ? blockSampleTime->GetInputMultirateSampleTimeIndex() : -1;
+                        const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(inputSampleTimes, getSampleTimeInIndex(blockSampleTime, inputIndex));
 
                         if (blockSampleTime->GetSampleTimeType() == SampleTimeType::inherited) {
                             spdlog::get("default_pysyslink")->debug("Inherited sample time");
@@ -374,7 +415,7 @@ namespace PySysLinkBase
                             }
                             else
                             {
-                                throw std::runtime_error("Sample time propagation failed: Incompatible sample time types.");
+                                throw std::runtime_error(describeInheritanceError(*block, *resolvedSampleTime, supportedSampleTimeTypesForInheritance));
                             }
                         }
                         else if (blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate)
@@ -395,7 +436,7 @@ namespace PySysLinkBase
                                     }
                                     else
                                     {
-                                        throw std::runtime_error("Sample time propagation failed: Incompatible sample time types.");
+                                        throw std::runtime_error(describeInheritanceError(*block, *resolvedSampleTime, supportedSampleTimeTypesForInheritance));
                                     }
                                 }
                             }
@@ -446,10 +487,8 @@ namespace PySysLinkBase
                         const std::shared_ptr<SampleTime> blockSampleTime = block->GetSampleTime();
                         spdlog::get("default_pysyslink")->debug("Sample time type: {}", SampleTime::SampleTimeTypeString(blockSampleTime->GetSampleTimeType()));
 
-                        std::shared_ptr<SampleTime> resolvedSampleTime = outputSampleTimes.front();
-                        for (const auto& outputSampleTime : outputSampleTimes) {
-                            resolvedSampleTime = resolveSampleTime(resolvedSampleTime, outputSampleTime);
-                        }
+                        const int outputIndex = blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate ? blockSampleTime->GetOutputMultirateSampleTimeIndex() : -1;
+                        const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(outputSampleTimes, getSampleTimeInIndex(blockSampleTime, outputIndex));
 
                         if (blockSampleTime->GetSampleTimeType() == SampleTimeType::inherited) {
                             std::vector<SampleTimeType> supportedSampleTimeTypesForInheritance = block->GetSampleTime()->GetSupportedSampleTimeTypesForInheritance();
@@ -462,7 +501,7 @@ namespace PySysLinkBase
                             }
                             else
                             {
-                                throw std::runtime_error("Sample time propagation failed: Incompatible sample time types.");
+                                throw std::runtime_error(describeInheritanceError(*block, *resolvedSampleTime, supportedSampleTimeTypesForInheritance));
                             }
                         }
                         else if (blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate)
@@ -483,7 +522,7 @@ namespace PySysLinkBase
                                     }
                                     else
                                     {
-                                        throw std::runtime_error("Sample time propagation failed: Incompatible sample time types.");
+                                        throw std::runtime_error(describeInheritanceError(*block, *resolvedSampleTime, supportedSampleTimeTypesForInheritance));
                                     }
                                 }
                             }
