@@ -52,7 +52,7 @@ namespace PySysLinkBase
                 using controlledStepperType = decltype(boost::numeric::odeint::make_controlled(absoluteTolerance, relativeTolerance, boost::numeric::odeint::runge_kutta_fehlberg78<std::vector<double>>()));
                 return std::make_shared<OdeintStepSolver<controlledStepperType>>(controlledStepper);
             }
-            else if (controlledSolver == "rosenbrock4_controller") // TODO: this does not seem to work
+            else if (controlledSolver == "rosenbrock4_controller")
             {
                 auto controlledStepper = std::make_shared<boost::numeric::odeint::rosenbrock4_controller<boost::numeric::odeint::rosenbrock4<double>>>(absoluteTolerance, relativeTolerance);
                 using controlledStepperType = decltype(boost::numeric::odeint::rosenbrock4_controller<boost::numeric::odeint::rosenbrock4<double>>());

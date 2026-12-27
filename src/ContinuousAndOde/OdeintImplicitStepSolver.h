@@ -2,6 +2,8 @@
 #define SRC_CONTINUOUS_AND_ODE_ODEINT_IMPLICIT_STEP_SOLVER
 
 
+#include <algorithm>
+#include <cmath>
 #include <tuple>
 #include <vector>
 #include <functional>
@@ -19,35 +21,8 @@ namespace PySysLinkBase
         private:
             std::shared_ptr<T> controlledStepper;
 
-            // Convert std::vector<double> to ublas::vector<double>
-            static boost::numeric::ublas::vector<double> stdToUblas(const std::vector<double>& v) {
-                boost::numeric::ublas::vector<double> u(v.size());
-                for (size_t i = 0; i < v.size(); ++i) {
-                    u(i) = v[i];
-                }
-                return u;
-            }
-
-            // Convert ublas::vector<double> to std::vector<double>
-            static std::vector<double> ublasToStd(const boost::numeric::ublas::vector<double>& u) {
-                std::vector<double> v(u.size());
-                for (size_t i = 0; i < u.size(); ++i) {
-                    v[i] = u(i);
-                }
-                return v;
-            }
-
-            boost::numeric::ublas::matrix<double> stdToUblasMatrix(const std::vector<std::vector<double>>& mat) {
-                size_t rows = mat.size();
-                size_t cols = (rows > 0 ? mat[0].size() : 0);
-                boost::numeric::ublas::matrix<double> m(rows, cols);
-                for (size_t i = 0; i < rows; ++i) {
-                    for (size_t j = 0; j < cols; ++j) {
-                        m(i, j) = mat[i][j];
-                    }
-                }
-                return m;
-            }
+            typedef boost::numeric::ublas::vector<double> state_type;
+            typedef boost::numeric::ublas::matrix<double> matrix_type;
 
         public:
             OdeintImplicitStepSolver(std::shared_ptr<T> controlledStepper)
@@ -73,62 +48,54 @@ namespace PySysLinkBase
                                                                     std::function<std::vector<std::vector<double>>(std::vector<double>, double)> systemJacobian, 
                                                                     std::vector<double> states_0, double currentTime, double timeStep)
             {
-                auto systemFunction = [&](const boost::numeric::ublas::vector<double>& x_ublas, boost::numeric::ublas::vector<double>& dxdt_ublas, double t) -> void {
-                    std::vector<double> x_std = OdeintImplicitStepSolver::ublasToStd(x_ublas);
-                    std::vector<double> dxdt_std = system(x_std, t);
-                    if(dxdt_std.size() != static_cast<size_t>(dxdt_ublas.size())) {
-                        dxdt_ublas = boost::numeric::ublas::vector<double>(dxdt_std.size());
-                    }
-                    for (size_t i = 0; i < dxdt_std.size(); ++i) {
-                        dxdt_ublas(i) = dxdt_std[i];
-                    }
+                // The time is one more state, whose derivative is 1, so odeint gets a system that does not depend on time.
+                // The other way is to give it the derivative with respect to time, but the rosenbrock4 of odeint has
+                // the sign of one of its coefficients (d4) wrong, and it loses its order.
+                const std::size_t stateNumber = states_0.size();
+
+                auto getStates = [&](const state_type& x) {
+                    return std::vector<double>(x.begin(), x.begin() + stateNumber);
                 };
-                
-                auto systemJacobianFunction = [&](const boost::numeric::ublas::vector<double>& x,
-                    boost::numeric::ublas::matrix<double>& J,
-                    double t,
-                    boost::numeric::ublas::vector<double>& dfdt) -> void {
-                    std::vector<double> x_std = OdeintImplicitStepSolver::ublasToStd(x);
-                    std::vector<std::vector<double>> J_std = systemJacobian(x_std, t);
-                    // Here you need to compute dfdt (the time derivative of f) or set it to zero if appropriate.
-                    // For example, if dfdt is not provided by your original function, you might choose:
-                    dfdt = boost::numeric::ublas::vector<double>(x_std.size(), 0.0);
-                    J = OdeintImplicitStepSolver::stdToUblasMatrix(J_std);
+
+                std::function<void(const state_type&, state_type&, double)> odeintSystem = [&](const state_type& x, state_type& dxdt, double) {
+                    const std::vector<double> derivatives = system(getStates(x), x(stateNumber));
+                    dxdt.resize(stateNumber + 1);
+                    std::copy(derivatives.begin(), derivatives.end(), dxdt.begin());
+                    dxdt(stateNumber) = 1.0;
                 };
-                
-                typedef boost::numeric::ublas::vector<double> state_type;
 
-                // Assuming state_type is boost::numeric::ublas::vector<double>
-                std::function<void(const state_type&, state_type&, double)> boundSystem = systemFunction;
-                std::function<void(const state_type&, boost::numeric::ublas::matrix<double>&, double, state_type&)> boundJacobian = systemJacobianFunction;
+                std::function<void(const state_type&, matrix_type&, double, state_type&)> odeintJacobian = [&](const state_type& x, matrix_type& jacobian, double, state_type& dfdt) {
+                    const std::vector<double> states = getStates(x);
+                    const double time = x(stateNumber);
+                    const std::vector<std::vector<double>> statesJacobian = systemJacobian(states, time);
 
-                // Create the stepper
-                // Stepper stepper;
+                    const double timeIncrement = std::max(1e-4 * timeStep, 1e-9 * std::abs(time));
+                    const std::vector<double> derivatives = system(states, time);
+                    const std::vector<double> nextDerivatives = system(states, time + timeIncrement);
 
-                // Integrate a single step
-                std::vector<double> newStates = states_0; // Initial state
+                    jacobian = boost::numeric::ublas::zero_matrix<double>(stateNumber + 1, stateNumber + 1);
+                    for (std::size_t i = 0; i < stateNumber; ++i)
+                    {
+                        for (std::size_t j = 0; j < stateNumber; ++j)
+                        {
+                            jacobian(i, j) = statesJacobian[i][j];
+                        }
+                        jacobian(i, stateNumber) = (nextDerivatives[i] - derivatives[i]) / timeIncrement;
+                    }
+                    dfdt = boost::numeric::ublas::zero_vector<double>(stateNumber + 1);
+                };
+
+                state_type x(stateNumber + 1);
+                std::copy(states_0.begin(), states_0.end(), x.begin());
+                x(stateNumber) = currentTime;
+                double time = currentTime;
                 double dt = timeStep;
 
-                boost::numeric::ublas::vector<double> newStates_ublas(newStates.size());
-                for (std::size_t i = 0; i < newStates.size(); ++i) {
-                    newStates_ublas(i) = newStates[i];
-                }
-
-                boost::numeric::odeint::controlled_step_result result = this->controlledStepper->try_step(std::make_pair( boundSystem, boundJacobian ), newStates_ublas, currentTime, dt);
-                
-                newStates = OdeintImplicitStepSolver::ublasToStd(newStates_ublas);
+                const boost::numeric::odeint::controlled_step_result result = this->controlledStepper->try_step(std::make_pair(odeintSystem, odeintJacobian), x, time, dt);
 
                 system(states_0, currentTime); // Set initial states again, may be optimized
 
-                // Debug log output
-                if (result == boost::numeric::odeint::success)
-                {
-                    return {true, newStates, dt};
-                }
-                else
-                {
-                    return {false, newStates, dt};
-                }
+                return {result == boost::numeric::odeint::success, getStates(x), dt};
             }
     };
 } // namespace PySysLinkBase
