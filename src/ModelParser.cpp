@@ -217,11 +217,12 @@ namespace PySysLinkBase
         std::vector<std::shared_ptr<ISimulationBlock>> blocks = {};
         for (int i = 0; i < blocksConfigurations.size(); i++)
         {
+            const std::string description = ISimulationBlock::Describe(blocksConfigurations[i]);
             std::string blockType = ConfigurationValueManager::TryGetConfigurationValue<std::string>("BlockType", blocksConfigurations[i]);
             PSL_LOG_DEBUG("engine/parsing", "{} being configured...", blockType);   
             auto it = blockFactories.find(blockType);
             if (it == blockFactories.end()) {
-                throw std::invalid_argument("There is no IBlockFactory for block type: " + blockType + ". Is it supported?");
+                throw std::invalid_argument("There is no IBlockFactory for block type: " + blockType + ", used by block " + description + ". Is it supported?");
             } else {
                 try
                 {
@@ -229,9 +230,7 @@ namespace PySysLinkBase
                 }
                 catch (const std::exception& e)
                 {
-                    throw std::runtime_error(
-                        "Block " + ConfigurationValueManager::TryGetConfigurationValue<std::string>("Name", blocksConfigurations[i]) +
-                        " (" + ConfigurationValueManager::TryGetConfigurationValue<std::string>("Id", blocksConfigurations[i]) + "): " + e.what());
+                    throw std::runtime_error("Error creating block " + description + ": " + e.what());
                 }
             }
         }

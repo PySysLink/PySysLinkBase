@@ -33,12 +33,14 @@ namespace PySysLinkBase
                 this->continuousStatesInEachBlock.push_back(0);
             }
 
-            std::vector<double> knownEvents_i = block->GetKnownEvents(block->GetSampleTime(), simulationOptions->startTime, simulationOptions->stopTime);
+            const double startTime = simulationOptions->startTime;
+            std::vector<double> knownEvents_i = block->RunOperation(startTime, [&] { return block->GetKnownEvents(block->GetSampleTime(), startTime, simulationOptions->stopTime); });
             for (const auto& event : knownEvents_i)
             {
                 this->knownTimeHits.push_back(event);
             }
-            for (const auto& event : block->GetPeriodicKnownEvents(block->GetSampleTime(), simulationOptions->startTime))
+            const std::vector<PeriodicEvent> periodicEvents_i = block->RunOperation(startTime, [&] { return block->GetPeriodicKnownEvents(block->GetSampleTime(), startTime); });
+            for (const auto& event : periodicEvents_i)
             {
                 this->AddPeriodicEvent(event, *block);
             }
@@ -77,7 +79,7 @@ namespace PySysLinkBase
     {
         if (!(event.period > 0) || !std::isfinite(event.period) || !std::isfinite(event.offset))
         {
-            throw std::invalid_argument("The block " + block.GetName() + " has a periodic event with period " + std::to_string(event.period) + " and offset "
+            throw std::invalid_argument("Block " + block.GetDescription() + " has a periodic event with period " + std::to_string(event.period) + " and offset "
                 + std::to_string(event.offset) + ". The period must be greater than 0, and both must be finite.");
         }
         const std::int64_t number = static_cast<std::int64_t>(std::max(0.0, std::ceil((this->startTime - event.offset) / event.period)));
@@ -169,7 +171,7 @@ namespace PySysLinkBase
             std::shared_ptr<ISimulationBlockWithContinuousStates> blockWithContinuousStates = std::dynamic_pointer_cast<ISimulationBlockWithContinuousStates>(block);
             if (blockWithContinuousStates)
             {
-                std::vector<double> derivatives_i = blockWithContinuousStates->GetContinuousStateDerivatives(sampleTime, currentTime);
+                std::vector<double> derivatives_i = block->RunOperation(currentTime, [&] { return blockWithContinuousStates->GetContinuousStateDerivatives(sampleTime, currentTime); });
                 for (int j = 0; j < derivatives_i.size(); j++)
                 {
                     derivatives[currentIndex] = derivatives_i[j];
@@ -226,7 +228,7 @@ namespace PySysLinkBase
             std::vector<double>::const_iterator first = eventTimeStates.begin() + currentIndex;
             std::vector<double>::const_iterator last = eventTimeStates.begin() + currentIndex + this->continuousStatesInEachBlock[i];
             std::vector<double> eventTimeStates_i(first, last);
-            std::vector<std::pair<double, double>> events_i = block->GetEvents(sampleTime, eventTime, eventTimeStates_i);
+            std::vector<std::pair<double, double>> events_i = block->RunOperation(eventTime, [&] { return block->GetEvents(sampleTime, eventTime, eventTimeStates_i); });
             for (int j = 0; j < events_i.size(); j++)
             {
                 events.push_back(events_i[j]);

@@ -92,6 +92,7 @@ To help you understand how PySysLinkBase works, here are some of the main interf
 - **ISimulationBlock**  
   The abstract base class representing a simulation block. It defines essential methods such as:
   - `GetId()` and `GetName()`
+  - `GetDescription()`, how the messages name the block: `'name' (class, id ...)`. The engine adds it to the errors of the blocks, so they do not need to name themselves
   - `GetSampleTime()` and `SetSampleTime()`
   - `GetInputPorts()`, `GetOutputPorts()`
   - `ComputeOutputsOfBlock()`

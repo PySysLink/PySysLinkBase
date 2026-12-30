@@ -293,13 +293,13 @@ namespace PySysLinkBase
                     }
                     else
                     {
-                        throw std::invalid_argument("Sample time of type " + SampleTime::SampleTimeTypeString(sampleTime->GetSampleTimeType()) + " should not be in simulation manager.");
+                        throw std::invalid_argument("Sample time of type " + SampleTime::SampleTimeTypeString(sampleTime->GetSampleTimeType()) + " should not be in simulation manager, for block " + block->GetDescription() + ".");
                     }
                 }
             }
             else
             {
-                throw std::invalid_argument("Sample time of type " + SampleTime::SampleTimeTypeString(block->GetSampleTime()->GetSampleTimeType()) + " should not be in simulation manager.");
+                throw std::invalid_argument("Sample time of type " + SampleTime::SampleTimeTypeString(block->GetSampleTime()->GetSampleTimeType()) + " should not be in simulation manager, for block " + block->GetDescription() + ".");
             }
 
             BlockToProcess blockToProcess{block, {}};
@@ -455,8 +455,8 @@ namespace PySysLinkBase
         std::ostringstream discreteDescription;
         discreteDescription << "discrete, " << samplePeriod << " s";
         const std::string description =
-            link.originBlock->GetName() + " (" + (isOriginContinuous ? "continuous" : discreteDescription.str()) + ") is connected directly to " +
-            link.sinkBlock->GetName() + " (" + (isOriginContinuous ? discreteDescription.str() : "continuous") + ").";
+            "Block " + link.originBlock->GetDescription() + ", that is " + (isOriginContinuous ? "continuous" : discreteDescription.str()) +
+            ", is connected directly to block " + link.sinkBlock->GetDescription() + ", that is " + (isOriginContinuous ? discreteDescription.str() : "continuous") + ".";
         const std::string solution = std::string("Add a ") + (isOriginContinuous ? "ContinuousToDiscrete" : "DiscreteToContinuous") + " block between them";
 
         if (this->simulationOptions->automaticRateTransitions)
@@ -667,7 +667,7 @@ namespace PySysLinkBase
                 for (const auto& sampleTime : blockToProcess.sampleTimes)
                 {
                     blockToProcess.block->NotifyReadInputs(sampleTime, this->currentTime);
-                    blockToProcess.block->UpdateStates(sampleTime, this->currentTime);
+                    blockToProcess.block->RunOperation(this->currentTime, [&] { blockToProcess.block->UpdateStates(sampleTime, this->currentTime); });
                 }
             }
         }

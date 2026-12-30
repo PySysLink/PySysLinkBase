@@ -8,6 +8,8 @@ namespace PySysLinkBase
         this->name = ConfigurationValueManager::TryGetConfigurationValue<std::string>("Name", blockConfiguration);
         this->id = ConfigurationValueManager::TryGetConfigurationValue<std::string>("Id", blockConfiguration);
 
+        this->description = ISimulationBlock::Describe(blockConfiguration);
+
         this->inputPortNumber = ConfigurationValueManager::TryGetConfigurationValue<int>("InputPortNumber", blockConfiguration);
         this->outputPortNumber = ConfigurationValueManager::TryGetConfigurationValue<int>("OutputPortNumber", blockConfiguration);
 
@@ -26,6 +28,21 @@ namespace PySysLinkBase
     const std::string ISimulationBlock::GetName() const
     {
         return this->name;
+    }
+    const std::string& ISimulationBlock::GetDescription() const
+    {
+        return this->description;
+    }
+
+    std::string ISimulationBlock::Describe(const std::map<std::string, ConfigurationValue>& blockConfiguration)
+    {
+        // It is used in the errors of wrong configurations, so it can not have errors
+        auto getText = [&blockConfiguration](const std::string& key, const std::string& defaultText) {
+            const auto it = blockConfiguration.find(key);
+            const auto* text = it == blockConfiguration.end() ? nullptr : std::get_if<std::string>(&it->second);
+            return text ? *text : defaultText;
+        };
+        return "'" + getText("Name", "") + "' (" + getText("BlockClass", getText("BlockType", "unknown class")) + ", id " + getText("Id", "unknown") + ")";
     }
 
     std::shared_ptr<ISimulationBlock> ISimulationBlock::FindBlockById(std::string id, const std::vector<std::shared_ptr<ISimulationBlock>>& blocksToFind)
@@ -105,7 +122,7 @@ namespace PySysLinkBase
 
     const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> ISimulationBlock::ComputeOutputsOfBlock(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double currentTime, bool isMinorStep)
     {
-        const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> outputPorts = this->_ComputeOutputsOfBlock(sampleTime, currentTime, isMinorStep);
+        const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> outputPorts = this->RunOperation(currentTime, [&] { return this->_ComputeOutputsOfBlock(sampleTime, currentTime, isMinorStep); });
 
         if (!isMinorStep)
         {

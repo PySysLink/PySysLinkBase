@@ -83,12 +83,12 @@ namespace PySysLinkBase
         {
             if (link->originBlockPortIndex < 0 || link->originBlockPortIndex >= link->originBlock->GetOutputPorts().size())
             {
-                throw std::out_of_range("Block " + link->originBlock->GetName() + " (" + link->originBlock->GetId() + ") has no output port " + std::to_string(link->originBlockPortIndex) + ".");
+                throw std::out_of_range("Block " + link->originBlock->GetDescription() + " has no output port " + std::to_string(link->originBlockPortIndex) + ".");
             }
             auto& linksOfBlock = linksOfInputs.at(link->sinkBlock.get());
             if (link->sinkBlockPortIndex < 0 || link->sinkBlockPortIndex >= linksOfBlock.size())
             {
-                throw std::out_of_range("Block " + link->sinkBlock->GetName() + " (" + link->sinkBlock->GetId() + ") has no input port " + std::to_string(link->sinkBlockPortIndex) + ".");
+                throw std::out_of_range("Block " + link->sinkBlock->GetDescription() + " has no input port " + std::to_string(link->sinkBlockPortIndex) + ".");
             }
             linksOfBlock[link->sinkBlockPortIndex] += 1;
         }
@@ -100,11 +100,11 @@ namespace PySysLinkBase
             {
                 if (linksOfBlock[i] > 1)
                 {
-                    throw std::runtime_error("Block " + block->GetName() + " (" + block->GetId() + ") has more than one link to the input port " + std::to_string(i) + ".");
+                    throw std::runtime_error("Block " + block->GetDescription() + " has more than one link to the input port " + std::to_string(i) + ".");
                 }
                 if (linksOfBlock[i] == 0)
                 {
-                    PSL_LOG_WARN("engine/parsing", "Block {} ({}) has nothing connected to the input port {}.", block->GetName(), block->GetId(), i);
+                    PSL_LOG_WARN("engine/parsing", "Block {} has nothing connected to the input port {}.", block->GetDescription(), i);
                 }
             }
         }
@@ -149,7 +149,7 @@ namespace PySysLinkBase
             const auto sinkPorts = link->sinkBlock->GetInputPorts();
             if (link->sinkBlockPortIndex < 0 || link->sinkBlockPortIndex >= sinkPorts.size())
             {
-                throw std::out_of_range("Block " + link->sinkBlock->GetName() + " (" + link->sinkBlock->GetId() + ") has no input port " + std::to_string(link->sinkBlockPortIndex) + ".");
+                throw std::out_of_range("Block " + link->sinkBlock->GetDescription() + " has no input port " + std::to_string(link->sinkBlockPortIndex) + ".");
             }
 
             // Blocks without outputs only read their inputs, so they need the current ones
@@ -222,7 +222,7 @@ namespace PySysLinkBase
         for (const std::size_t i : loop)
         {
             const auto& block = this->simulationBlocks[i];
-            description += (description.empty() ? "" : " -> ") + block->GetName() + " (" + block->GetId() + ")";
+            description += (description.empty() ? "" : " -> ") + block->GetDescription();
         }
         return "Algebraic loop found: " + description + ". The output of each of these blocks depends directly on the previous one. "
                "Add a block that breaks the loop, such as a delay or an integrator.";
@@ -397,7 +397,7 @@ namespace PySysLinkBase
             {
                 supported += (supported.empty() ? "" : ", ") + SampleTime::SampleTimeTypeString(type);
             }
-            return "Sample time propagation failed: " + block.GetName() + " (" + block.GetId() + ") inherits its sample time, and the blocks connected to it are "
+            return "Sample time propagation failed: Block " + block.GetDescription() + " inherits its sample time, and the blocks connected to it are "
                 + SampleTime::SampleTimeTypeString(resolvedSampleTime.GetSampleTimeType()) + ", but it only supports: " + supported
                 + ". Set the sample time of the block instead of inheriting it, or convert the signal before it.";
         };
@@ -605,8 +605,8 @@ namespace PySysLinkBase
         for (const auto& block : simulationBlocks) {
             if (!hasKnownSampleTime(block->GetSampleTime())) {
                 // Log detailed info before throwing
-                PSL_LOG_ERROR("engine/sample-times", "Sample time unresolved for block '{}' (id). Details: {}", block->GetId(), sampleTimeDetails(block->GetSampleTime()));
-                throw std::runtime_error("Sample time propagation failed: The sample time of the block " + block->GetName() + " (" + block->GetId() + ") cannot be inherited. Set it, or connect the block to others with a sample time.");
+                PSL_LOG_ERROR("engine/sample-times", "Sample time unresolved for block {}. Details: {}", block->GetDescription(), sampleTimeDetails(block->GetSampleTime()));
+                throw std::runtime_error("Sample time propagation failed: The sample time of block " + block->GetDescription() + " cannot be inherited. Set it, or connect the block to others with a sample time.");
             }
         }
 

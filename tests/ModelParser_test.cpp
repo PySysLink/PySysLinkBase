@@ -136,7 +136,7 @@ TEST_F(ModelParserTestFixture, ReportsWrongModels) {
     EXPECT_THROW(ModelParser::ParseFromYaml(yamlFile, {}, blockEventsHandler), std::invalid_argument);
     EXPECT_THROW(ModelParser::ParseConfigurationKey("WithoutType"), std::runtime_error);
 
-    // The errors of the blocks have their name and id
+    // The errors of the blocks have their name, class and id
     const std::string wrongBlock = testing::TempDir() + "wrong_block.yaml";
     std::ofstream(wrongBlock) << "Blocks:\n  - {'BlockType[string]': dummy, 'BlockClass[string]': dummy/Unknown, 'Id[string]': id1, 'Name[string]': name1}\nLinks: []\n";
     try {
@@ -144,6 +144,6 @@ TEST_F(ModelParserTestFixture, ReportsWrongModels) {
         FAIL() << "The unknown block class was not found.";
     }
     catch (const std::runtime_error& error) {
-        EXPECT_NE(std::string(error.what()).find("name1 (id1)"), std::string::npos) << error.what();
+        EXPECT_NE(std::string(error.what()).find("Error creating block 'name1' (dummy/Unknown, id id1): "), std::string::npos) << error.what();
     }
 }

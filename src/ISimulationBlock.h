@@ -8,6 +8,7 @@
 #include "PortsAndSignalValues/OutputPort.h"
 #include "PortsAndSignalValues/PortTypeMetadata.h"
 #include "SampleTime.h"
+#include <sstream>
 #include <stdexcept>
 #include <map>
 #include "ConfigurationValue.h"
@@ -29,6 +30,7 @@ namespace PySysLinkBase
         
         std::string name;
         std::string id;
+        std::string description;
 
         int inputPortNumber;
         int outputPortNumber;
@@ -42,6 +44,28 @@ namespace PySysLinkBase
     public:
         const std::string GetId() const;
         const std::string GetName() const;
+
+        // How the messages name a block: 'name' (class, id ...). The name and the class are for the user, and the id is the
+        // only unique one.
+        const std::string& GetDescription() const;
+        static std::string Describe(const std::map<std::string, ConfigurationValue>& blockConfiguration);
+
+        // The engine calls the code of the blocks through this function, so that their errors say which block it was.
+        // The blocks do not need to name themselves.
+        template <typename Operation>
+        decltype(auto) RunOperation(double time, Operation&& operation) const
+        {
+            try
+            {
+                return operation();
+            }
+            catch (const std::exception& error)
+            {
+                std::ostringstream message;
+                message << "Error in block " << this->description << " at time " << time << ": " << error.what();
+                throw std::runtime_error(message.str());
+            }
+        }
 
         ISimulationBlock(std::map<std::string, ConfigurationValue> blockConfiguration, std::shared_ptr<IBlockEventsHandler> blockEventsHandler);
         virtual ~ISimulationBlock() = default;
