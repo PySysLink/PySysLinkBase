@@ -85,6 +85,8 @@ namespace PySysLinkBase
         std::map<std::shared_ptr<SampleTime>, std::set<std::shared_ptr<SampleTime>>> connectedDiscreteSampleTimes;
         void FindConnectedDiscreteSampleTimes();
         double GetNextConnectedDiscreteTimeHit(const std::shared_ptr<SampleTime>& continuousSampleTime) const;
+        // Throws if the link connects two continuous blocks with different solvers
+        void CheckSolversOfLink(const PortLink& link, const std::shared_ptr<SampleTime>& originSampleTime, const std::shared_ptr<SampleTime>& sinkSampleTime) const;
         // Warns about a link between a continuous and a discrete block, or throws, depending on the options
         void ReportMixedRateLink(const PortLink& link, bool isOriginContinuous, double samplePeriod) const;
 

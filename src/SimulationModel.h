@@ -13,6 +13,11 @@
 
 namespace PySysLinkBase
 {
+    // The end of the errors of the blocks that are connected and have different solvers
+    inline constexpr const char* SOLUTION_FOR_DIFFERENT_SOLVERS =
+        "Use the same ContinuousSampleTimeGroup in all the connected blocks, or add a ContinuousToDiscrete and a DiscreteToContinuous block between "
+        "the ones that are different, to exchange the signal with a fixed period.";
+
     class SimulationModel
     {
     public:

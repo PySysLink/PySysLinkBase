@@ -344,11 +344,7 @@ namespace PySysLinkBase
                 return st1; // Constants resolve to constant
             }
             if (st1->GetSampleTimeType() == SampleTimeType::continuous && st2->GetSampleTimeType() == SampleTimeType::continuous) {
-                if (st1->GetContinuousSampleTimeGroup() != st2->GetContinuousSampleTimeGroup())
-                {
-                    throw std::runtime_error("Continuous sample times are incompatible: Not same group.");
-                }
-                return st1; // Continuous resolves to continuous
+                return st1; // Continuous resolves to continuous. The blocks that inherit it have only one group.
             }
             if (st1->GetSampleTimeType() == SampleTimeType::discrete && st2->GetSampleTimeType() == SampleTimeType::discrete) {
                 return std::make_shared<SampleTime>(SampleTimeType::discrete, GetCommonDivisor(st1->GetDiscreteSampleTime(), st2->GetDiscreteSampleTime()));
@@ -361,9 +357,49 @@ namespace PySysLinkBase
             return st1->GetSampleTimeType() == SampleTimeType::continuous ? st1 : st2;
         };
 
+        auto getSampleTimeInIndex = [](const std::shared_ptr<SampleTime>& sampleTime, int multirateIndex) -> std::shared_ptr<SampleTime> {
+            return sampleTime->GetSampleTimeType() == SampleTimeType::multirate && multirateIndex != -1 ? sampleTime->GetMultirateSampleTimes()[multirateIndex] : sampleTime;
+        };
+
+        // A block can only inherit one of the groups of the blocks connected to its inputs, or to its outputs
+        auto checkInheritedGroup = [&](const std::shared_ptr<ISimulationBlock>& block, bool isInput) {
+            std::shared_ptr<ISimulationBlock> firstBlock;
+            int firstGroup = -1;
+            for (const auto& link : this->portLinks)
+            {
+                if ((isInput ? link->sinkBlock : link->originBlock) != block)
+                {
+                    continue;
+                }
+                const auto& connectedBlock = isInput ? link->originBlock : link->sinkBlock;
+                auto sampleTime = connectedBlock->GetSampleTime();
+                if (sampleTime->GetSampleTimeType() == SampleTimeType::multirate)
+                {
+                    sampleTime = getSampleTimeInIndex(sampleTime, isInput ? sampleTime->GetOutputMultirateSampleTimeIndex() : sampleTime->GetInputMultirateSampleTimeIndex());
+                }
+                if (sampleTime->GetSampleTimeType() != SampleTimeType::continuous)
+                {
+                    continue;
+                }
+                const int group = sampleTime->GetContinuousSampleTimeGroup();
+                if (!firstBlock)
+                {
+                    firstBlock = connectedBlock;
+                    firstGroup = group;
+                }
+                else if (group != firstGroup)
+                {
+                    throw std::invalid_argument("Block " + block->GetDescription() + " inherits its solver from the blocks connected to it, but they have different ones: "
+                        + firstBlock->GetDescription() + " is in the ContinuousSampleTimeGroup " + std::to_string(firstGroup) + ", and "
+                        + connectedBlock->GetDescription() + " in the " + std::to_string(group) + ". " + SOLUTION_FOR_DIFFERENT_SOLVERS);
+                }
+            }
+        };
+
         // inheritingSampleTime is the one that would be replaced by the result. If it is not inherited there is
-        // nothing to replace, and this only checks that the sample times can be used together.
-        auto resolveSampleTimes = [&](std::vector<std::shared_ptr<SampleTime>> sampleTimes, const std::shared_ptr<SampleTime>& inheritingSampleTime) -> std::shared_ptr<SampleTime> {
+        // nothing to replace, and the SimulationManager checks the links between different sample times.
+        auto resolveSampleTimes = [&](std::vector<std::shared_ptr<SampleTime>> sampleTimes, const std::shared_ptr<SampleTime>& inheritingSampleTime,
+                                      const std::shared_ptr<ISimulationBlock>& block, bool isInput) -> std::shared_ptr<SampleTime> {
             if (inheritingSampleTime->GetSampleTimeType() == SampleTimeType::inherited)
             {
                 const auto supportedTypes = inheritingSampleTime->GetSupportedSampleTimeTypesForInheritance();
@@ -377,6 +413,10 @@ namespace PySysLinkBase
                         return sampleTime->GetSampleTimeType() == SampleTimeType::continuous;
                     }), sampleTimes.end());
                 }
+                else if (isContinuousSupported)
+                {
+                    checkInheritedGroup(block, isInput);
+                }
             }
 
             std::shared_ptr<SampleTime> resolvedSampleTime = sampleTimes.front();
@@ -385,10 +425,6 @@ namespace PySysLinkBase
                 resolvedSampleTime = resolveSampleTime(resolvedSampleTime, sampleTime);
             }
             return resolvedSampleTime;
-        };
-
-        auto getSampleTimeInIndex = [](const std::shared_ptr<SampleTime>& sampleTime, int multirateIndex) -> std::shared_ptr<SampleTime> {
-            return sampleTime->GetSampleTimeType() == SampleTimeType::multirate && multirateIndex != -1 ? sampleTime->GetMultirateSampleTimes()[multirateIndex] : sampleTime;
         };
 
         auto describeInheritanceError = [](const ISimulationBlock& block, const SampleTime& resolvedSampleTime, const std::vector<SampleTimeType>& supportedTypes) -> std::string {
@@ -447,7 +483,7 @@ namespace PySysLinkBase
                         const std::shared_ptr<SampleTime> blockSampleTime = block->GetSampleTime();
 
                         const int inputIndex = blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate ? blockSampleTime->GetInputMultirateSampleTimeIndex() : -1;
-                        const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(inputSampleTimes, getSampleTimeInIndex(blockSampleTime, inputIndex));
+                        const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(inputSampleTimes, getSampleTimeInIndex(blockSampleTime, inputIndex), block, true);
 
                         if (blockSampleTime->GetSampleTimeType() == SampleTimeType::inherited) {
                             PSL_LOG_DEBUG("engine/sample-times", "Inherited sample time");
@@ -535,7 +571,7 @@ namespace PySysLinkBase
                         PSL_LOG_DEBUG("engine/sample-times", "Sample time type: {}", SampleTime::SampleTimeTypeString(blockSampleTime->GetSampleTimeType()));
 
                         const int outputIndex = blockSampleTime->GetSampleTimeType() == SampleTimeType::multirate ? blockSampleTime->GetOutputMultirateSampleTimeIndex() : -1;
-                        const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(outputSampleTimes, getSampleTimeInIndex(blockSampleTime, outputIndex));
+                        const std::shared_ptr<SampleTime> resolvedSampleTime = resolveSampleTimes(outputSampleTimes, getSampleTimeInIndex(blockSampleTime, outputIndex), block, false);
 
                         if (blockSampleTime->GetSampleTimeType() == SampleTimeType::inherited) {
                             std::vector<SampleTimeType> supportedSampleTimeTypesForInheritance = block->GetSampleTime()->GetSupportedSampleTimeTypesForInheritance();

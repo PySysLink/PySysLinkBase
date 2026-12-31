@@ -420,6 +420,7 @@ namespace PySysLinkBase
         {
             const auto& originSampleTime = blocksToProcess.at(link->originBlock.get())->outputSampleTime;
             const auto& sinkSampleTime = blocksToProcess.at(link->sinkBlock.get())->inputSampleTime;
+            this->CheckSolversOfLink(*link, originSampleTime, sinkSampleTime);
             const bool isOriginContinuous = isMixed(originSampleTime, sinkSampleTime);
             if (!isOriginContinuous && !isMixed(sinkSampleTime, originSampleTime))
             {
@@ -434,6 +435,20 @@ namespace PySysLinkBase
                 this->connectedDiscreteSampleTimes[continuous].insert(discrete);
             }
         }
+    }
+
+    void SimulationManager::CheckSolversOfLink(const PortLink& link, const std::shared_ptr<SampleTime>& originSampleTime, const std::shared_ptr<SampleTime>& sinkSampleTime) const
+    {
+        if (!originSampleTime || !sinkSampleTime || originSampleTime->GetSampleTimeType() != SampleTimeType::continuous || sinkSampleTime->GetSampleTimeType() != SampleTimeType::continuous
+            || originSampleTime->GetContinuousSampleTimeGroup() == sinkSampleTime->GetContinuousSampleTimeGroup())
+        {
+            return;
+        }
+        // Each solver takes its own steps, so between them it would use values of the other one that are old, or from the
+        // middle of a step
+        throw std::invalid_argument("Block " + link.originBlock->GetDescription() + ", that is in the ContinuousSampleTimeGroup " + std::to_string(originSampleTime->GetContinuousSampleTimeGroup())
+            + ", is connected directly to block " + link.sinkBlock->GetDescription() + ", that is in the " + std::to_string(sinkSampleTime->GetContinuousSampleTimeGroup())
+            + ". Each group has its own solver, and their steps are not synchronized. " + SOLUTION_FOR_DIFFERENT_SOLVERS);
     }
 
     double SimulationManager::GetNextConnectedDiscreteTimeHit(const std::shared_ptr<SampleTime>& continuousSampleTime) const

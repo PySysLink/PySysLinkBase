@@ -402,6 +402,90 @@ TEST_F(RateTransitions, FailWhenTheyAreNotAutomatic)
     EXPECT_NO_THROW(this->system.CreateManager());
 }
 
+class SeveralSolvers : public ::testing::Test
+{
+    protected:
+        System system{1.0};
+        std::shared_ptr<Function> constant = this->system.AddFunction("constant", Constant(), 0, [](const Values&, double) { return 1.0; });
+        std::shared_ptr<Integrator> first = this->system.AddIntegrator("first", 0.0, 1);
+        std::shared_ptr<Integrator> second = this->system.AddIntegrator("second", 0.0, 2);
+
+        void ExpectError(const std::vector<std::string>& texts)
+        {
+            try
+            {
+                this->system.CreateManager();
+                FAIL() << "Two solvers can not be connected directly";
+            }
+            catch (const std::invalid_argument& error)
+            {
+                const std::string message = error.what();
+                for (const std::string text : {"ContinuousSampleTimeGroup", "ContinuousToDiscrete", "DiscreteToContinuous"})
+                {
+                    EXPECT_NE(message.find(text), std::string::npos) << message;
+                }
+                for (const auto& text : texts)
+                {
+                    EXPECT_NE(message.find(text), std::string::npos) << message;
+                }
+            }
+        }
+};
+
+TEST_F(SeveralSolvers, CanNotBeConnectedDirectly)
+{
+    this->system.Link(this->constant, this->first);
+    this->system.Link(this->first, this->second);
+    this->ExpectError({"first", "second"});
+}
+
+TEST_F(SeveralSolvers, TheErrorDoesNotDependOnTheOtherBlocks)
+{
+    this->system.Link(this->constant, this->first);
+    this->system.Link(this->first, this->system.AddSink("sink"));
+    this->system.Link(this->first, this->second);
+    this->ExpectError({"first", "second"});
+}
+
+TEST_F(SeveralSolvers, CanNotBeConnectedWithABlockThatInherits)
+{
+    auto gain = this->system.AddFunction("gain", Inherited(), 1, [](const Values& inputs, double) { return 2 * inputs[0]; });
+    this->system.Link(this->constant, this->first);
+    this->system.Link(this->first, gain);
+    this->system.Link(gain, this->second);
+    this->ExpectError({"gain", "second"});
+}
+
+TEST_F(SeveralSolvers, ABlockCanNotInheritTwo)
+{
+    auto adder = this->system.AddFunction("adder", Inherited(), 2, [](const Values& inputs, double) { return inputs[0] + inputs[1]; });
+    this->system.Link(this->constant, this->first);
+    this->system.Link(this->constant, this->second);
+    this->system.Link(this->first, adder, 0);
+    this->system.Link(this->second, adder, 1);
+    this->ExpectError({"adder", "first", "second"});
+}
+
+TEST_F(SeveralSolvers, CanShareAConstantBlock)
+{
+    this->system.Link(this->constant, this->first);
+    this->system.Link(this->constant, this->second);
+    this->system.Run();
+    EXPECT_NEAR(this->first->computed.back().second, 1.0, 1e-9);
+    EXPECT_NEAR(this->second->computed.back().second, 1.0, 1e-9);
+}
+
+TEST_F(SeveralSolvers, CanShareADiscreteBlock)
+{
+    auto counter = this->system.AddFunction("counter", Discrete(0.25), 0, Time);
+    this->system.Link(counter, this->first);
+    this->system.Link(counter, this->second);
+    this->system.Run();
+    const double expected = 0.25 * (0 + 0.25 + 0.5 + 0.75);
+    EXPECT_NEAR(this->first->computed.back().second, expected, 1e-9);
+    EXPECT_NEAR(this->second->computed.back().second, expected, 1e-9);
+}
+
 TEST(StepByStep, GivesTheSameResultAsTheFullSimulation)
 {
     auto run = [](bool stepByStep) {
