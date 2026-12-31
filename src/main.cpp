@@ -257,7 +257,7 @@ void listTopics() {
 }
 
 int runMain(int argc, char* argv[], bool& isSilent) {
-    argparse::ArgumentParser program("PySysLinkBase");
+    argparse::ArgumentParser program("PySysLinkBase", PYSYSLINK_RELEASE_VERSION);
 
     program.add_argument("model_yaml")
         .help("Path to the simulation model (YAML)");

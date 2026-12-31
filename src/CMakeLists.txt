@@ -31,6 +31,10 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_executable(PySysLinkBase_exe main.cpp)
 set_property(TARGET PySysLinkBase_exe PROPERTY OUTPUT_NAME PySysLinkBase)
 
+# What --version shows. The bundle gives its own version, as it is the one that the users install.
+set(PYSYSLINK_RELEASE_VERSION "${PROJECT_VERSION}" CACHE STRING "Version of the release")
+target_compile_definitions(PySysLinkBase_exe PRIVATE PYSYSLINK_RELEASE_VERSION="${PYSYSLINK_RELEASE_VERSION}")
+
 # -------------------------------------------------------------------
 # YAML-CPP (system)
 # -------------------------------------------------------------------
