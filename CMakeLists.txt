@@ -144,7 +144,7 @@ set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Pello Usabiaga")  # Required field.
 # set(CPACK_DEBIAN_PACKAGE_DEPENDS "libboost-all-dev, other-dependency")
 
 # RPM-specific settings (if applicable).
-set(CPACK_RPM_PACKAGE_LICENSE "Apache v2.0")  # Use your license type.
+set(CPACK_RPM_PACKAGE_LICENSE "GPL-3.0-only")
 set(CPACK_RPM_PACKAGE_RELEASE 1)
 
 # TGZ options if necessary; these are usually minimal.
