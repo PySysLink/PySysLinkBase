@@ -20,6 +20,28 @@
 #include "SimulationOptions.h"
 #include "SimulationOutput.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+// The messages are in UTF-8 and have ANSI colors, and the console has to know it. The previous encoding is restored at exit, as
+// it is also used by the next programs.
+struct ConsoleConfiguration {
+    const UINT previousEncoding = GetConsoleOutputCP();
+    ConsoleConfiguration() {
+        SetConsoleOutputCP(CP_UTF8);
+        const HANDLE console = GetStdHandle(STD_ERROR_HANDLE);
+        DWORD mode = 0;
+        if (GetConsoleMode(console, &mode)) { // It fails if the messages do not go to a console
+            SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+    }
+    ~ConsoleConfiguration() { SetConsoleOutputCP(previousEncoding); }
+};
+static const ConsoleConfiguration consoleConfiguration;
+#endif
+
 struct SimulationOptionsYaml {
     double startTime;
     double stopTime;

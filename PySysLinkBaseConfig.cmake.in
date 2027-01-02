@@ -13,6 +13,7 @@ set(PySysLinkBase_INCLUDE_DIRS "${CMAKE_INSTALL_PREFIX}/include")
 set(PySysLinkBase_LIBRARIES "@PACKAGE_LIBRARIES@")
 
 include("${CMAKE_CURRENT_LIST_DIR}/PySysLinkBaseTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/PySysLinkTools.cmake")
 
 # If the log messages of Logging.h are included
 set(PySysLinkBase_LOGGING @PYSYSLINK_LOGGING@)

@@ -18,7 +18,8 @@ namespace PySysLinkBase
 // With their sizes, as some versions of fmt can not calculate them in a constant expression
 #define SPDLOG_LEVEL_NAMES { {"TRACE", 5}, {"DEBUG", 5}, {"INFO", 4}, {"WARN", 4}, {"ERROR", 5}, {"CRITICAL", 8}, {"OFF", 3} }
 #include "spdlog/spdlog.h"
-#include "spdlog/sinks/stdout_color_sinks.h"
+#include "spdlog/pattern_formatter.h"
+#include "spdlog/sinks/ansicolor_sink.h"
 
 namespace PySysLinkBase
 {
@@ -60,9 +61,10 @@ namespace PySysLinkBase
     {
         if (!output)
         {
-            output = std::make_shared<spdlog::logger>("pysyslink", std::make_shared<spdlog::sinks::stderr_color_sink_mt>());
+            // The same sink and end of line in all the systems. The default ones of Windows do not follow the redirections of stderr.
+            output = std::make_shared<spdlog::logger>("pysyslink", std::make_shared<spdlog::sinks::ansicolor_stderr_sink_mt>());
             output->set_level(spdlog::level::debug); // The messages are already filtered
-            output->set_pattern("%H:%M:%S.%e %^%-5l%$ %v");
+            output->set_formatter(std::make_unique<spdlog::pattern_formatter>("%H:%M:%S.%e %^%-5l%$ %v", spdlog::pattern_time_type::local, "\n"));
         }
         Logging::SetLogger(&logger);
     }

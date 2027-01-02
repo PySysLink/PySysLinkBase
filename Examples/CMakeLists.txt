@@ -1,7 +1,5 @@
-# The headers of this source tree with the path that they have when installed, instead of the ones that may be installed
 set(EXAMPLES_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/include)
-file(MAKE_DIRECTORY ${EXAMPLES_INCLUDE_DIR})
-file(CREATE_LINK ${PROJECT_SOURCE_DIR}/src ${EXAMPLES_INCLUDE_DIR}/PySysLinkBase SYMBOLIC)
+create_installed_headers(${EXAMPLES_INCLUDE_DIR})
 include_directories(BEFORE ${EXAMPLES_INCLUDE_DIR})
 
 # Add test executable

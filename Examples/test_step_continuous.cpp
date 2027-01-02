@@ -13,7 +13,7 @@
 #include <iostream>
 #include <chrono>
 #include <thread>
-#include <signal.h>
+#include <csignal>
 
 bool interrupt = false;
 
@@ -25,13 +25,7 @@ void ctr_c_handler(int s)
 }
 
 int main() {
-    struct sigaction sigIntHandler;
-
-    sigIntHandler.sa_handler = ctr_c_handler;
-    sigemptyset(&sigIntHandler.sa_mask);
-    sigIntHandler.sa_flags = 0;
-
-    sigaction(SIGINT, &sigIntHandler, NULL);
+    std::signal(SIGINT, ctr_c_handler);
 
 
 

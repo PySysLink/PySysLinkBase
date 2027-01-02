@@ -4,7 +4,7 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <dlfcn.h> // For Linux/macOS dynamic linking. Use `windows.h` for Windows.
+#include <vector>
 
 #include "IBlockFactory.h"
 
@@ -16,7 +16,6 @@ public:
 
 private:
     std::vector<std::string> FindSharedLibraries(const std::string& pluginDirectory);
-    bool StringEndsWith(const std::string& str, const std::string& suffix);
 };
 
 } // namespace PySysLinkBase

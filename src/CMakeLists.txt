@@ -7,6 +7,7 @@ add_library(PySysLinkBaseCore OBJECT
     ISimulationBlock.cpp
     SampleTime.cpp
     BlockTypeSupportPluginLoader.cpp
+    DynamicLibrary.cpp
     SimulationManager.cpp
     PortLink.cpp
     SpdlogManager.cpp
@@ -29,6 +30,9 @@ set_target_properties(PySysLinkBaseCore PROPERTIES
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_executable(PySysLinkBase_exe main.cpp)
+if(WIN32)
+    target_sources(PySysLinkBase_exe PRIVATE PySysLinkBase.rc)
+endif()
 set_property(TARGET PySysLinkBase_exe PROPERTY OUTPUT_NAME PySysLinkBase)
 
 # What --version shows. The bundle gives its own version, as it is the one that the users install.
@@ -38,22 +42,14 @@ target_compile_definitions(PySysLinkBase_exe PRIVATE PYSYSLINK_RELEASE_VERSION="
 # -------------------------------------------------------------------
 # YAML-CPP (system)
 # -------------------------------------------------------------------
-find_package(yaml-cpp REQUIRED)
-
-add_library(yaml-cpp-static STATIC IMPORTED)
-
-set_target_properties(yaml-cpp-static PROPERTIES
-    IMPORTED_LOCATION "/usr/lib64/libyaml-cpp.a"
-    INTERFACE_INCLUDE_DIRECTORIES "/usr/include"
-)
-
-target_link_libraries(PySysLinkBaseCore PRIVATE yaml-cpp-static)
+pysyslink_link_yaml_cpp(PySysLinkBaseCore)
+pysyslink_link_yaml_cpp(PySysLinkBase_exe)
 
 # -------------------------------------------------------------------
 # dl
 # -------------------------------------------------------------------
-target_link_libraries(PySysLinkBaseCore PRIVATE dl)
-target_link_libraries(PySysLinkBase_exe PRIVATE dl)
+target_link_libraries(PySysLinkBaseCore PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(PySysLinkBase_exe PRIVATE ${CMAKE_DL_LIBS})
 
 # -------------------------------------------------------------------
 # spdlog (system)
@@ -82,41 +78,21 @@ target_link_libraries(PySysLinkBase_exe PUBLIC Eigen3::Eigen)
 # -------------------------------------------------------------------
 # HDF5 (system)
 # -------------------------------------------------------------------
-find_package(ZLIB REQUIRED)
-
-add_library(zlib-static STATIC IMPORTED)
-
-set_target_properties(zlib-static PROPERTIES
-    IMPORTED_LOCATION "/usr/lib64/libz.a"
-    INTERFACE_INCLUDE_DIRECTORIES "/usr/include"
-)
-
-find_library(SZ_LIBRARY
-    NAMES sz
-)
-
-add_library(sz-static STATIC IMPORTED)
-
-set_target_properties(sz-static PROPERTIES
-    IMPORTED_LOCATION "/usr/lib64/libsz.a"
-)
-
-message(STATUS "SZ_LIBRARY = ${SZ_LIBRARY}")
+if(WIN32)
+    # The HDF5 of MSYS2 uses zlib-ng, and libsz.a does not include libaec.a
+    pysyslink_add_static_library(zlib-static z-ng)
+    pysyslink_add_static_library(aec-static aec)
+    pysyslink_add_static_library(sz-static sz aec-static ws2_32 shlwapi)
+else()
+    find_package(ZLIB REQUIRED)
+    pysyslink_add_static_library(zlib-static z)
+    pysyslink_add_static_library(sz-static sz)
+endif()
 
 set(HDF5_USE_STATIC_LIBRARIES TRUE)
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
-
-add_library(hdf5-static STATIC IMPORTED)
-
-set_target_properties(hdf5-static PROPERTIES
-    IMPORTED_LOCATION "/usr/lib64/libhdf5.a"
-)
-
-add_library(hdf5-cpp-static STATIC IMPORTED)
-
-set_target_properties(hdf5-cpp-static PROPERTIES
-    IMPORTED_LOCATION "/usr/lib64/libhdf5_cpp.a"
-)
+pysyslink_add_static_library(hdf5-static hdf5)
+pysyslink_add_static_library(hdf5-cpp-static hdf5_cpp)
 
 target_include_directories(PySysLinkBaseCore PRIVATE ${HDF5_INCLUDE_DIRS})
 target_link_libraries(PySysLinkBaseCore PRIVATE
@@ -184,7 +160,7 @@ target_link_libraries(PySysLinkBase
         Eigen3::Eigen
 )
 
-target_link_libraries(PySysLinkBase PRIVATE dl)
+target_link_libraries(PySysLinkBase PRIVATE ${CMAKE_DL_LIBS})
 
 if(NOT PYSYSLINK_LOGGING)
     target_compile_definitions(PySysLinkBase INTERFACE PYSYSLINK_LOGGING_DISABLED)
@@ -207,8 +183,8 @@ target_include_directories(PySysLinkBase
 target_sources(PySysLinkBase_exe PRIVATE $<TARGET_OBJECTS:PySysLinkBaseCore>)
 target_link_libraries(PySysLinkBase_exe PRIVATE PySysLinkBaseCore)
 
-target_link_options(PySysLinkBase_exe PRIVATE
-    -Wl,--export-dynamic
-    -static-libstdc++
-    -static-libgcc
-)
+pysyslink_set_link_options(PySysLinkBase_exe)
+if(NOT WIN32)
+    # The plugins take from the program the symbols that they do not have
+    target_link_options(PySysLinkBase_exe PRIVATE -Wl,--export-dynamic)
+endif()

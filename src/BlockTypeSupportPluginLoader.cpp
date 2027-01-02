@@ -2,7 +2,7 @@
 #include <filesystem>
 #include "Logging.h"
 #include "SpdlogManager.h"
-#include <dlfcn.h>
+#include "DynamicLibrary.h"
 
 namespace PySysLinkBase
 {
@@ -12,28 +12,28 @@ namespace PySysLinkBase
         for (const auto& pluginPath : this->FindSharedLibraries(pluginDirectory)) {
             PSL_LOG_DEBUG("engine/plugins", "Trying to open plugin: {}", pluginPath);
 
-            void* handle = dlopen(pluginPath.c_str(), RTLD_GLOBAL | RTLD_NOW);
+            void* handle = DynamicLibrary::Open(pluginPath, DynamicLibrary::GLOBAL);
             if (!handle) {
-                PSL_LOG_WARN("engine/plugins", "The plugin {} could not be loaded, its blocks are not available: {}", pluginPath, dlerror());
+                PSL_LOG_WARN("engine/plugins", "The plugin {} could not be loaded, its blocks are not available: {}", pluginPath, DynamicLibrary::GetError());
                 continue;
             }
 
             // The plugins built without logging do not have it
-            if (auto registerLogger = reinterpret_cast<void(*)(const PslLogger*)>(dlsym(handle, "RegisterLogger")))
+            if (auto registerLogger = reinterpret_cast<void(*)(const PslLogger*)>(DynamicLibrary::FindSymbol(handle, "RegisterLogger")))
             {
                 if (SpdlogManager::GetLogger())
                 {
                     registerLogger(SpdlogManager::GetLogger());
                 }
             }
-            else if (dlsym(handle, "RegisterSpdlogLogger"))
+            else if (DynamicLibrary::FindSymbol(handle, "RegisterSpdlogLogger"))
             {
                 // It would use a logger that it does not have
                 PSL_LOG_WARN("engine/plugins", "The plugin {} was built for an older version of PySysLinkBase, its blocks are not available. Build it again with this version.", pluginPath);
                 continue;
             }
 
-            auto registerFuncFactory = reinterpret_cast<void(*)(std::map<std::string, std::shared_ptr<IBlockFactory>>&, std::map<std::string, PySysLinkBase::ConfigurationValue>)>(dlsym(handle, "RegisterBlockFactories"));
+            auto registerFuncFactory = reinterpret_cast<void(*)(std::map<std::string, std::shared_ptr<IBlockFactory>>&, std::map<std::string, PySysLinkBase::ConfigurationValue>)>(DynamicLibrary::FindSymbol(handle, "RegisterBlockFactories"));
 
             if (!registerFuncFactory) {
                 PSL_LOG_WARN("engine/plugins", "The plugin {} does not have the function RegisterBlockFactories, its blocks are not available", pluginPath);
@@ -56,7 +56,7 @@ namespace PySysLinkBase
                 if (it.depth() > 1) continue; // Only top-level and first-level subfolders
                 if (it->is_regular_file()) {
                     const std::string filename = it->path().filename().string();
-                    if (filename.find("libBlockTypeSupports") == 0 && this->StringEndsWith(filename, ".so")) {
+                    if (DynamicLibrary::HasLibraryName(filename, "BlockTypeSupports")) {
                         sharedLibraries.push_back(it->path().string());
                     }
                 }
@@ -66,10 +66,5 @@ namespace PySysLinkBase
         }
 
         return sharedLibraries;
-    }
-
-    bool BlockTypeSupportPluginLoader::StringEndsWith(const std::string& str, const std::string& suffix) {
-        return str.size() >= suffix.size() &&
-            str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
     }
 } // namespace PySysLinkBase

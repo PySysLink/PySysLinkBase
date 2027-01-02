@@ -40,6 +40,17 @@ message(STATUS "Default install path: ${CMAKE_INSTALL_PREFIX}")
 
 
 
+include(cmake/PySysLinkTools.cmake)
+
+# A folder where the headers of this source tree have the path that they have when installed, <PySysLinkBase/...>. It is for the
+# tests and the examples, that would take the ones that may be installed without this.
+function(create_installed_headers INCLUDE_DIR)
+    file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS RELATIVE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/*.h)
+    foreach(HEADER ${HEADERS})
+        file(GENERATE OUTPUT ${INCLUDE_DIR}/PySysLinkBase/${HEADER} CONTENT "#include \"${PROJECT_SOURCE_DIR}/src/${HEADER}\"\n")
+    endforeach()
+endfunction()
+
 # Add subdirectories
 add_subdirectory(src)
 
@@ -76,6 +87,17 @@ install(TARGETS PySysLinkBase_exe
     RUNTIME DESTINATION bin
 )
 
+# The libraries of the compiler, that are not in Windows. All the plugins use these ones.
+if(MINGW)
+    get_filename_component(COMPILER_DIR ${CMAKE_CXX_COMPILER} DIRECTORY)
+    install(FILES
+        ${COMPILER_DIR}/libstdc++-6.dll
+        ${COMPILER_DIR}/libgcc_s_seh-1.dll
+        ${COMPILER_DIR}/libwinpthread-1.dll
+        DESTINATION bin
+    )
+endif()
+
 include(CMakePackageConfigHelpers)
 
 # Generate the package configuration file for PySysLinkBase
@@ -104,6 +126,7 @@ configure_package_config_file(
 install(FILES 
     ${CMAKE_CURRENT_BINARY_DIR}/PySysLinkBaseConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/PySysLinkBaseConfigVersion.cmake
+    cmake/PySysLinkTools.cmake
     DESTINATION lib/cmake/PySysLinkBase
 )
 
