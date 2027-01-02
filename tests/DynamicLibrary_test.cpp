@@ -35,6 +35,20 @@ TEST(DynamicLibrary, FunctionsOfALibrary)
     DynamicLibrary::Close(library);
 }
 
+TEST(DynamicLibrary, LoadedLibraries)
+{
+    EXPECT_EQ(DynamicLibrary::Open(libraryPath, DynamicLibrary::ONLY_LOADED), nullptr);
+    EXPECT_EQ(DynamicLibrary::FindLoadedSymbol("GetAnswer"), nullptr);
+
+    void* library = DynamicLibrary::Open(libraryPath, DynamicLibrary::GLOBAL);
+    ASSERT_NE(library, nullptr) << DynamicLibrary::GetError();
+    void* sameLibrary = DynamicLibrary::Open(libraryPath, DynamicLibrary::ONLY_LOADED);
+    EXPECT_EQ(sameLibrary, library);
+    EXPECT_EQ(DynamicLibrary::FindLoadedSymbol("GetAnswer"), DynamicLibrary::FindSymbol(library, "GetAnswer"));
+    DynamicLibrary::Close(sameLibrary);
+    DynamicLibrary::Close(library);
+}
+
 TEST(DynamicLibrary, ExceptionsOfALibrary)
 {
     void* library = DynamicLibrary::Open(libraryPath);

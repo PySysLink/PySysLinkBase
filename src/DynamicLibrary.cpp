@@ -2,8 +2,9 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
+#include <psapi.h>
+#include <algorithm>
 #include <filesystem>
 #include <vector>
 #else
@@ -26,7 +27,7 @@ namespace PySysLinkBase::DynamicLibrary
         }
     }
 
-    void* Open(const std::string& path, int)
+    void* Open(const std::string& path, int options)
     {
         std::filesystem::path libraryPath = std::filesystem::u8path(path);
         DWORD flags = 0;
@@ -35,6 +36,13 @@ namespace PySysLinkBase::DynamicLibrary
             // Also searches the libraries that it needs in its folder, but only if the path is absolute and has no "/"
             libraryPath = std::filesystem::absolute(libraryPath).make_preferred();
             flags = LOAD_WITH_ALTERED_SEARCH_PATH;
+        }
+
+        if (options & ONLY_LOADED)
+        {
+            HMODULE loaded = nullptr;
+            lastError = GetModuleHandleExW(0, libraryPath.c_str(), &loaded) ? ERROR_SUCCESS : GetLastError();
+            return reinterpret_cast<void*>(loaded);
         }
 
         // Without this, some errors are also shown in a window, and the program waits until it is closed
@@ -51,6 +59,26 @@ namespace PySysLinkBase::DynamicLibrary
         const FARPROC symbol = GetProcAddress(static_cast<HMODULE>(library), name.c_str());
         lastError = symbol ? ERROR_SUCCESS : GetLastError();
         return reinterpret_cast<void*>(symbol);
+    }
+
+    void* FindLoadedSymbol(const std::string& name)
+    {
+        std::vector<HMODULE> libraries(256);
+        DWORD size = 0;
+        while (EnumProcessModules(GetCurrentProcess(), libraries.data(), static_cast<DWORD>(libraries.size() * sizeof(HMODULE)), &size) &&
+            size > libraries.size() * sizeof(HMODULE))
+        {
+            libraries.resize(size / sizeof(HMODULE));
+        }
+        libraries.resize(std::min<std::size_t>(libraries.size(), size / sizeof(HMODULE)));
+        for (const HMODULE library : libraries)
+        {
+            if (void* symbol = FindSymbol(library, name))
+            {
+                return symbol;
+            }
+        }
+        return nullptr;
     }
 
     void Close(void* library)
@@ -96,12 +124,18 @@ namespace PySysLinkBase::DynamicLibrary
 #else
     void* Open(const std::string& path, int options)
     {
-        return dlopen(path.c_str(), (options & LAZY ? RTLD_LAZY : RTLD_NOW) | (options & GLOBAL ? RTLD_GLOBAL : RTLD_LOCAL));
+        return dlopen(path.c_str(), (options & LAZY ? RTLD_LAZY : RTLD_NOW) | (options & GLOBAL ? RTLD_GLOBAL : RTLD_LOCAL) |
+            (options & ONLY_LOADED ? RTLD_NOLOAD : 0));
     }
 
     void* FindSymbol(void* library, const std::string& name)
     {
         return dlsym(library, name.c_str());
+    }
+
+    void* FindLoadedSymbol(const std::string& name)
+    {
+        return dlsym(RTLD_DEFAULT, name.c_str());
     }
 
     void Close(void* library)

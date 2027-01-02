@@ -13,12 +13,14 @@ namespace PySysLinkBase::DynamicLibrary
     inline constexpr const char* EXTENSION = ".so";
 #endif
 
-    // Options of Open, only for Linux. In Windows the symbols are always resolved when loading, and they are never global.
+    // Options of Open. LAZY and GLOBAL are only for Linux: in Windows the symbols are always resolved when loading, and they are
+    // never global.
     enum OpenOptions
     {
         NONE = 0,
-        LAZY = 1,  // The functions are searched the first time that they are called
-        GLOBAL = 2 // The symbols are available for the libraries loaded later
+        LAZY = 1,       // The functions are searched the first time that they are called
+        GLOBAL = 2,     // The symbols are available for the libraries loaded later
+        ONLY_LOADED = 4 // Null if the library was not loaded before
     };
 
     // Null if it can not be loaded. The libraries that it needs are also searched in its own folder in Windows; in Linux, where
@@ -27,6 +29,9 @@ namespace PySysLinkBase::DynamicLibrary
 
     // Null if there is not a symbol with that name
     void* FindSymbol(void* library, const std::string& name);
+
+    // The same, in the program and the libraries that are already loaded (in Linux, the global ones)
+    void* FindLoadedSymbol(const std::string& name);
 
     void Close(void* library);
 
